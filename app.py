@@ -924,7 +924,7 @@ if _app_mode == "💰 Vault":
 
 db.init_db()
 db.pull()
-st.caption("Classic tools · Legacy portfolio and forward returns include unverified active rows. Use Vault for reconciliation and household net worth.")
+st.caption("Classic tools · Active holdings and loan balances include provisional figures. Use Vault for reconciliation.")
 
 
 # ===========================================================================
@@ -1011,9 +1011,12 @@ _unmapped_sleeves = (sorted(set(holdings_df["Sleeve"].unique())
 # setting), net worth uses the holdings rows only and a blocking warning renders.
 _pf_setting = s_float("pf_current", 0)
 _pf_conflict = _epf_from_holdings > 0 and _pf_setting > 0
-total_net_worth = (net_worth_growth + safety_value + transit_value + emergency_holdings_value
-                   + (0.0 if _pf_conflict else _pf_setting)
-                   + s_float("nps_current", 0))
+gross_assets = (net_worth_growth + safety_value + transit_value + emergency_holdings_value
+                + (0.0 if _pf_conflict else _pf_setting)
+                + s_float("nps_current", 0))
+liabilities = db.get_liabilities()
+total_outstanding = sum(l["outstanding"] for l in liabilities)
+total_net_worth = gross_assets - total_outstanding
 
 # Concentration guard (Fix 2): computed once here, rendered on "Start Here"
 # and "Goals & Rebalance" only (not a global header banner like _pf_conflict).
@@ -1069,9 +1072,14 @@ if _unmapped_sleeves:
         "SAFETY_LAYER_SLEEVES in app.py, or fix the sleeve name."
     )
 
-k1, k2, k3, k4 = st.columns(4)
-k1.metric("Net Worth", fmt_inr(total_net_worth),
-          help="Growth sleeve + transit + safety floor (EPF, post office, all NSCs)")
+a1, a2, a3 = st.columns(3)
+a1.metric("Gross Assets", fmt_inr(gross_assets),
+          help="Growth, transit, emergency, safety and eligible retirement balances")
+a2.metric("Outstanding Liabilities", fmt_inr(total_outstanding),
+          help="Active recorded loan balances pending bank verification")
+a3.metric("Provisional Net Worth", fmt_inr(total_net_worth),
+          help="Gross assets less outstanding liabilities")
+k2, k3, k4 = st.columns(3)
 k2.metric("Savings Rate", f"{savings_rate:.0f}%",
           help="Investable ÷ (investable + expenses), latest month")
 k3.metric("FI Progress", f"{base_result.fi_progress_pct:.0f}%",
@@ -1233,8 +1241,8 @@ with tab_start:
         _kept_txns, _orphan_sets = returns.split_orphan_sets(_all_txns, db.get_holdings())
         _bad_dates = returns.count_bad_dates(_all_txns)
         _bench_price = prices.fetch_stock_price(returns.BENCH_TICKER, is_global=False)
-        _hh_xirr, _hh_roots = returns.household_xirr(_kept_txns, total_net_worth)
-        _panel = returns.household_benchmark_panel(_kept_txns, total_net_worth, _bench_price)
+        _hh_xirr, _hh_roots = returns.household_xirr(_kept_txns, gross_assets)
+        _panel = returns.household_benchmark_panel(_kept_txns, gross_assets, _bench_price)
         gc1, gc2 = st.columns(2)
         gc1.metric("📈 Your money's growth rate (all flows, since 21 Jul 2026)",
                    returns.fmt_xirr(_hh_xirr, _hh_roots))
@@ -1274,7 +1282,7 @@ with tab_start:
 
         st.write("Your starting picture:")
         m1, m2, m3 = st.columns(3)
-        m1.metric("Net Worth", fmt_inr(total_net_worth))
+        m1.metric("Provisional Net Worth", fmt_inr(total_net_worth))
         m2.metric("FI Progress", f"{base_result.fi_progress_pct:.0f}%")
         m3.metric("Est. FI Date",
                   f"age {base_result.fi_age}" if base_result.fi_age
@@ -1832,7 +1840,10 @@ with tab_scanner:
 # ===========================================================================
 with tab1:
     c1, c2, c3 = st.columns(3)
-    c1.metric("Total Net Worth", fmt_inr(total_net_worth))
+    c1.metric("Gross Assets", fmt_inr(gross_assets))
+    c2.metric("Outstanding Liabilities", fmt_inr(total_outstanding))
+    c3.metric("Provisional Net Worth", fmt_inr(total_net_worth))
+    c2, c3 = st.columns(2)
     c2.metric("Growth Sleeve", fmt_inr(net_worth_growth),
               help=f"Target sleeves ({fmt_inr(sleeve_pool)}) + Family (Father)'s "
                    f"HDFC Mid-Cap fund ({fmt_inr(_family_father_value)}) — a real market "
@@ -1929,7 +1940,7 @@ with tab1:
     st.caption(f"🛡 Locked-in base (EPF, post office, all NSCs): {fmt_inr(safety_value)}  ·  "
                f"⏳ Transit, redeploying Jul–Aug 26 (chits, small FDs): {fmt_inr(transit_value)}  ·  "
                f"{_em_caption_part}"
-               f"Household total: {fmt_inr(total_net_worth)}")
+               f"Gross assets: {fmt_inr(gross_assets)}")
 
     # Layer breakup (Fix 6, 2026-07-20; Emergency bucket added Feature A): click
     # into each of the four layers to see exactly which holdings sit inside it —
@@ -2020,9 +2031,8 @@ with tab1:
 
     st.divider()
     st.markdown("##### 🏦 Loans & EMIs")
-    st.caption("Cash-flow only — these financed the (off-balance) land, so outstanding "
-               "principal is **never subtracted** from the investment totals above.")
-    liabilities = db.get_liabilities()
+    st.caption("Outstanding loan balances reduce provisional net worth. Allocation charts "
+               "use gross asset values.")
     if not liabilities:
         st.info("No loans recorded.")
     else:
@@ -2042,16 +2052,11 @@ with tab1:
                 "Provenance": flag,
             })
         st.dataframe(pd.DataFrame(loan_rows), use_container_width=True, hide_index=True)
-        total_outstanding = sum(l.get("outstanding") or 0 for l in liabilities)
         lc1, lc2 = st.columns(2)
         lc1.metric("Total outstanding", fmt_inr(total_outstanding))
         lc2.metric("Combined EMI/mo", fmt_inr(total_emi))
-        st.caption(
-            "🏡 These loans financed the off-balance land — shown here as **cash-flow "
-            "only**, never netted against your investments. Collateral / payoff path: "
-            "parents' NSCs mature **₹36.2L across 2029–31**, timed to cover the loans "
-            "as they wind down."
-        )
+        st.caption("Use the Vault debt schedule for assumed payoff dates and the fixed-income "
+                   "register for confirmed certificate maturity dates and liens.")
 
     # ---- Feature C: liabilities editor (2026-07-20) -----------------------
     # Full-column persistence (schema corrected same day against the live
@@ -2718,7 +2723,7 @@ with tab5:
         pct = min(current / g["target_amount"] * 100.0, 100.0) if g["target_amount"] else 0.0
         st.markdown(f"**{g['name']}** — {fmt_inr(current)} / {fmt_inr(g['target_amount'])} "
                     f"({pct:.0f}%)")
-        st.progress(min(pct / 100.0, 1.0))
+        st.progress(max(0.0, min(pct / 100.0, 1.0)))
 
     with st.expander("Edit goals / emergency fund balance"):
         st.caption("🚨 Emergency fund progress is now LIVE from the "
