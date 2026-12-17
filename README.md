@@ -1,11 +1,10 @@
-# 💰 Household Wealth Dashboard — FIRE tracker
+# MAVI Vault 2.0
 
-A dark, terminal-styled Streamlit dashboard for a two-person household pursuing
-FIRE. Live prices auto-fetch (with manual override and graceful stale-fallback);
-all inputs persist in a local SQLite file. Two users share one instance behind a
-shared passcode.
+A private Streamlit workspace for household finances. Start in Command Centre,
+use Current Assets to reconcile statements, then model plans separately.
+Read [setup, calculation notes and rollback](VAULT_2.md) before deploying.
 
-## What it does
+## Classic tools
 
 | Tab | Shows |
 |---|---|
@@ -30,8 +29,7 @@ All fetches are cached 1 hour (`@st.cache_data(ttl=3600)`). If a fetch fails, th
 last-stored price is shown with a **⚠ stale** flag — the app never crashes.
 
 ### Storage
-Everything you type (holdings, monthly cash flow, goals, FI settings, the locked
-allocation) lives in `wealth.db` (SQLite), created and seeded on first launch.
+The Vault uses shared Turso when configured or local SQLite otherwise. Draft plans are session-only until saved.
 
 ---
 
@@ -44,7 +42,7 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Open http://localhost:8501. Default passcode: **`fire2026`** (override on deploy — see below).
+Use the shared passcode when connected to Turso. SQLite-only installations read `app_password` from the ignored `.streamlit/secrets.toml`. See [Vault 2.0](VAULT_2.md) for private setup, migration and rollback.
 
 ### Asset-type cheat-sheet (Holdings tab)
 | Type | Ticker field | Example |
@@ -62,31 +60,12 @@ now lives only via the separate Sentinel probation charter, never this app.
 
 ## Deploy to Streamlit Community Cloud (free)
 
-1. **Push to GitHub.** Create a public or private repo containing `app.py`,
-   `db.py`, `prices.py`, `fi_engine.py`, `requirements.txt`, and
-   `.streamlit/config.toml`. (Do **not** commit `wealth.db` if you want a clean
-   start; add it to `.gitignore`.)
-
-   ```bash
-   git init && git add app.py db.py prices.py fi_engine.py requirements.txt .streamlit/config.toml README.md
-   echo "wealth.db" > .gitignore && git add .gitignore
-   git commit -m "Household wealth dashboard"
-   git branch -M main
-   git remote add origin https://github.com/<you>/<repo>.git
-   git push -u origin main
-   ```
+1. Use the existing private repository and its complete application source. Keep the ignore rules intact. Exclude credentials, databases, private profiles, exports and backups. Confirm household-only visibility before deployment.
 
 2. **Go to [share.streamlit.io](https://share.streamlit.io)** → *New app* → pick
    your repo, branch `main`, main file `app.py` → **Deploy**.
 
-3. **Set the shared passcode.** In the app's *Settings → Secrets*, add:
-
-   ```toml
-   app_password = "your-household-passcode"
-   ```
-
-   Without this, the app uses the local default `fire2026`. Both users log in
-   with this one passcode and reach the same instance.
+3. Provision a unique shared passcode through the private database as described in [Vault 2.0](VAULT_2.md). Restrict app access to the household.
 
 4. **Share the URL** (`https://<your-app>.streamlit.app`) with your partner. It's
    mobile-friendly — both of you can check it from your phones.
@@ -116,9 +95,8 @@ turso db tokens create wealth-dashboard # -> copy the auth token
 *(No Homebrew? Use `curl -sSfL https://get.tur.so/install.sh | bash`.)*
 
 **2. Give the app the credentials.**
-- **On Streamlit Cloud** → app **Settings → Secrets**, add (alongside `app_password`):
+- **On Streamlit Cloud** → app **Settings → Secrets**, add these database credentials.
   ```toml
-  app_password = "your-household-passcode"
   TURSO_DATABASE_URL = "libsql://wealth-dashboard-<you>.turso.io"
   TURSO_AUTH_TOKEN = "<the-token-from-step-1>"
   ```
@@ -134,7 +112,7 @@ turso db tokens create wealth-dashboard # -> copy the auth token
 **3. Confirm it's live.** The footer at the bottom of the app shows the active
 store: **`☁️ Turso (cloud — permanent)`** when connected, or
 **`💾 local SQLite`** otherwise. If credentials are set but unreachable, the app
-shows a yellow warning and safely falls back to local SQLite (it never crashes).
+locks financial screens to avoid reading or writing the wrong ledger.
 
 Both of you now read/write the **same cloud database** from your phones — changes
 by one show up for the other on next load. (Tables auto-create + seed on first
@@ -147,7 +125,10 @@ connect, exactly like the local file.)
 
 ## File map
 ```
-app.py            # UI: auth gate, theme, 9 tabs, KPI row, charts
+app.py            # authentication, routing, theme and original tools
+vault_ui.py       # household screens and reports
+vault_engine.py   # monthly simulation and amortization
+vault_records.py  # reconciliation and revision history
 db.py             # SQLite layer; seeds locked allocation + defaults on first run
 prices.py         # AMFI / yfinance / CoinGecko fetchers + stale fallback
 fi_engine.py      # deterministic FI projection (real + nominal, 3 scenarios)

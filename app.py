@@ -1,9 +1,9 @@
 """
-Household Wealth Dashboard — a FIRE wealth tracker for a two-person household.
+MAVI Vault 2.0 — household wealth, planning and simulation.
 
 Streamlit single-instance app, shared by two users behind a shared-secret gate.
 Live prices auto-fetch (AMFI / yfinance / CoinGecko) with manual override and
-stale-fallback; everything the users type persists in SQLite (wealth.db).
+stale-fallback in Classic tools. Plans remain drafts until explicitly saved.
 
 Run locally:   streamlit run app.py
 Deploy:        Streamlit Community Cloud (see README.md)
@@ -25,6 +25,10 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import db
+import vault_engine
+import vault_records
+import vault_ui
+import vault_login
 import prices
 import returns
 import fi_engine
@@ -46,7 +50,7 @@ import xirr as _xirr_mod
 
 def _freshen_modules():
     reloaded = False
-    for _m in (db, prices, _xirr_mod, returns, fi_engine, _parse_entry_mod, scan_engine):
+    for _m in (db, prices, _xirr_mod, returns, fi_engine, _parse_entry_mod, scan_engine, vault_engine, vault_records, vault_ui, vault_login):
         try:
             _mt = _os.path.getmtime(_m.__file__)
             _seen = getattr(_m, "__loaded_mtime__", None)
@@ -68,14 +72,11 @@ if _freshen_modules():
 # Page config + DB bootstrap
 # ---------------------------------------------------------------------------
 st.set_page_config(
-    page_title="MAVI Vault — FIRE Dashboard",
+    page_title="MAVI Vault 2.0 · Family wealth",
     page_icon="💰",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
-
-db.init_db()  # idempotent: creates tables + seeds locked allocation on first run
-db.pull()     # Turso mode: refresh local replica from cloud (no-op on local SQLite)
 
 # Accent palette (kept in sync with .streamlit/config.toml).
 GOLD = "#d4af37"
@@ -858,31 +859,37 @@ def latest_cashflow():
 # Auth — simple shared-secret gate (works on Community Cloud via st.secrets)
 # ---------------------------------------------------------------------------
 def check_auth():
-    """Shared-secret login so both users reach the same instance.
-
-    The password is read from st.secrets["app_password"] when deployed; locally
-    it falls back to "fire2026" so the app runs out-of-the-box. Users also pick
-    which of the two of them is viewing (cosmetic, stored in session only).
-    """
-    if st.session_state.get("authed"):
+    """Shared household gate. No hard-coded fallback or pre-login data access."""
+    if st.session_state.get("vault_v2_authed"):
         return True
+    shared = any(db._turso_creds())
+    expected = None
+    if not shared:
+        try:
+            expected = st.secrets.get("app_password")
+        except Exception:
+            pass
+        expected = expected or _os.environ.get("MAVI_VAULT_PASSWORD")
+        if not isinstance(expected, str) or not expected.strip():
+            st.error("Household login is not configured. Set a private local passcode.")
+            st.stop()
 
-    try:
-        expected = st.secrets["app_password"]
-    except Exception:
-        expected = "fire2026"  # local-dev default; override via secrets on deploy
-
-    st.markdown("## 💰 MAVI Vault")
-    st.caption("Shared FIRE tracker — enter the household passcode to continue.")
-    with st.form("login"):
-        who = st.selectbox("Who's viewing?", ["Partner A (30)", "Partner B (28)"])
-        pwd = st.text_input("Passcode", type="password")
+    st.markdown("## 💰 MAVI Vault 2.0")
+    st.caption("Private family wealth · enter the household passcode to continue.")
+    with st.form("login", clear_on_submit=True):
+        who = st.selectbox("Who's viewing?", ["Partner A", "Partner B"])
+        pwd = st.text_input("Passcode", type="password", max_chars=256)
         ok = st.form_submit_button("Unlock", use_container_width=True)
     if ok:
-        if pwd == expected:
-            st.session_state["authed"] = True
+        state = vault_login.check(pwd, expected, shared)
+        if state == "ok":
+            st.session_state["vault_v2_authed"] = True
             st.session_state["user"] = who
             st.rerun()
+        elif state == "wait":
+            st.error("Too many attempts. Try again in a minute.")
+        elif state == "offline":
+            st.error("Shared login unavailable. The Vault is locked.")
         else:
             st.error("Wrong passcode.")
     st.stop()
@@ -895,11 +902,27 @@ check_auth()
 # its own JSON persistence under "New project/strategy/"). Never touches
 # wealth.db / Turso. Default stays Vault so nothing changes for normal use.
 # ---------------------------------------------------------------------------
-_app_mode = st.sidebar.radio("Mode", ["💰 Vault", "📚 Exam"], index=0, key="app_mode")
+_app_mode = st.sidebar.radio("Mode", ["💰 Vault", "Classic tools", "📚 Exam"], index=0, key="app_mode")
+if st.sidebar.button("Lock Vault"):
+    st.session_state.clear()
+    st.rerun()
+
 if _app_mode == "📚 Exam":
     import exam_strategy
     exam_strategy.render()
     st.stop()
+
+if db.turso_error():
+    st.error("Shared storage is unavailable. Vault is locked to avoid using a different database. Restart after reconnecting.")
+    st.stop()
+
+if _app_mode == "💰 Vault":
+    vault_ui.render()
+    st.stop()
+
+db.init_db()
+db.pull()
+st.caption("Classic tools · Legacy portfolio and forward returns include unverified active rows. Use Vault for reconciliation and household net worth.")
 
 
 # ===========================================================================
@@ -1030,7 +1053,7 @@ if _pf_conflict:
         f"🚫 **PF is entered twice** — as EPF holdings rows ({fmt_inr(_epf_from_holdings)}) "
         f"AND as the FI setting 'PF current' ({fmt_inr(_pf_setting)}). Net worth is using the "
         "holdings rows ONLY and ignoring the setting. Fix one: set 'PF current' to 0 in the "
-        "FI tab, or delete the EPF holdings rows. PF lives in ONE place, never both."
+        "FI tab, or archive the duplicate EPF records. PF lives in ONE place, never both."
     )
 if _unmapped_sleeves:
     st.warning(
@@ -2065,13 +2088,7 @@ with tab1:
                     else:
                         st.error(f"Save failed — no loan with id {_lid} found. "
                                  "Nothing was written.")
-                _del_confirm = es2.text_input(
-                    "Type CONFIRM to delete", key=f"liab_delconfirm_{_lid}")
-                if _del_confirm.strip() == "CONFIRM":
-                    if st.button(f"🗑 Delete {l.get('name')}", key=f"liab_del_{_lid}"):
-                        db.delete_liability(_lid)
-                        st.success(f"Deleted {l.get('name')}.")
-                        st.rerun()
+                es2.caption("Use Current Assets and Net Worth in Vault to close or archive this loan.")
                 st.divider()
         else:
             st.caption("No loans recorded yet — add one below.")
@@ -2546,19 +2563,7 @@ with tab4:
                 cols.insert(1, "Lands")
             st.dataframe(view[cols], use_container_width=True, hide_index=True)
 
-        del_id = st.selectbox(
-            "Delete a holding",
-            [0] + holdings_df["id"].tolist(),
-            format_func=lambda i: "—" if i == 0 else
-            f"{holdings_df.loc[holdings_df['id']==i,'Asset'].values[0]}",
-        )
-        st.caption("🧾 Deleting a holding with ledger history also records an "
-                   "**auto-SELL at its last-known value** in the transactions "
-                   "ledger — the money exits on the books instead of vanishing, "
-                   "keeping household XIRR truthful.")
-        if del_id and st.button("Delete selected holding (records auto-SELL)"):
-            db.delete_holding(int(del_id))
-            st.rerun()
+        st.caption("Use Current Assets and Net Worth in Vault to redeem, close or archive a holding without fabricating a sale.")
 
 
 # ===========================================================================
@@ -2750,7 +2755,3 @@ st.caption(
     f"cached 1h · stale-fallback on failure. Storage: {_store}. "
     f"Last render {datetime.now().strftime('%Y-%m-%d %H:%M')}."
 )
-# If Turso creds were set but unreachable, warn loudly — data is NOT persisting.
-if db.turso_error():
-    st.warning(f"⚠️ Turso configured but unreachable — running on local SQLite "
-               f"(data will NOT persist on Cloud). Reason: {db.turso_error()}")

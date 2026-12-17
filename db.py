@@ -99,10 +99,18 @@ def _http_url(url):
 def _try_connect_turso():
     """Create the HTTP client and force one real round-trip. Raises on failure."""
     global _TURSO_CLIENT
-    import libsql_client
+    import ssl
+    if not ssl.get_default_verify_paths().cafile:
+        import certifi  # already installed with requests
+        os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+    import libsql_client  # aiohttp builds its TLS context during import
     url, token = _turso_creds()
     client = libsql_client.create_client_sync(url=_http_url(url), auth_token=token)
-    client.execute("SELECT 1")  # prove the connection actually works
+    try:
+        client.execute("SELECT 1")
+    except Exception:
+        client.close()
+        raise
     _TURSO_CLIENT = client
     return client
 
@@ -117,7 +125,11 @@ def _resolve_backend():
     global _BACKEND, _TURSO_ERROR
     if _BACKEND is not None:
         return _BACKEND
-    url, _ = _turso_creds()
+    url, token = _turso_creds()
+    if bool(url) != bool(token):
+        _TURSO_ERROR = "Incomplete Turso configuration"
+        _BACKEND = "sqlite"
+        return _BACKEND
     if not url:
         _BACKEND = "sqlite"
         return _BACKEND
@@ -132,7 +144,7 @@ def _resolve_backend():
             _try_connect_turso()
             result["ok"] = True
         except Exception as e:
-            result["err"] = f"{type(e).__name__}: {e}"[:300]
+            result["err"] = type(e).__name__
 
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
@@ -340,7 +352,21 @@ def set_target_allocation(sleeve, target_pct):
 # Holdings
 # ---------------------------------------------------------------------------
 def get_holdings():
-    return query("SELECT * FROM holdings ORDER BY sleeve, asset_name")
+    return _active_rows("holding", "sleeve, asset_name")
+
+
+def _active_rows(kind, order):
+    """Classic tools must respect the same exclusions as the family dashboard."""
+    from vault_records import TABLES, inventory, latest
+    rows = query(f"SELECT * FROM {TABLES[kind]} ORDER BY {order}")
+    if not rows:
+        return []
+    tables = {r["name"] for r in query("SELECT name FROM sqlite_master WHERE type='table'")}
+    revisions = latest(query("SELECT * FROM vault_revisions WHERE kind=? ORDER BY id", (kind,))) if "vault_revisions" in tables else {}
+    tx = query("SELECT * FROM transactions") if kind == "holding" and "transactions" in tables else []
+    assets, loans = (rows, []) if kind == "holding" else ([], rows)
+    return [r["row"] for r in inventory(assets, loans, tx, revisions)
+            if r["life"] == "Active" and r["role"] != "Separate trading"]
 
 
 def add_holding(asset_name, sleeve, asset_type, ticker, quantity, buy_price,
@@ -672,7 +698,7 @@ def _ensure_liabilities_table():
 def get_liabilities():
     """All loan rows, or [] if the table doesn't exist yet on an older DB."""
     try:
-        return query("SELECT * FROM liabilities ORDER BY outstanding DESC")
+        return _active_rows("liability", "outstanding DESC")
     except Exception:
         return []
 

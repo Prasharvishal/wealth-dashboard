@@ -1,0 +1,693 @@
+"""Pure monthly household model. Money is INR, rates are annual percentages."""
+
+from copy import deepcopy
+from datetime import date
+from decimal import Decimal, ROUND_HALF_UP
+from math import isclose, isfinite
+
+
+def month(s):
+    if not isinstance(s, str) or len(s) != 7:
+        raise ValueError("Use YYYY-MM for every schedule month.")
+    d = date.fromisoformat(s + "-01")
+    return d.year * 12 + d.month - 1
+
+
+def label(m):
+    return f"{m // 12:04}-{m % 12 + 1:02}"
+
+
+def monthly(rate):
+    if not isfinite(rate) or rate <= -100:
+        raise ValueError("Annual return must exceed −100%.")
+    return (1 + rate / 100) ** (1 / 12) - 1
+
+
+def instalments(amount, count):
+    if count < 1 or amount < 0:
+        raise ValueError("Check commitment amount and months.")
+    cents = int((Decimal(str(amount)) * 100).quantize(1, rounding=ROUND_HALF_UP))
+    each = int((Decimal(cents) / count).quantize(1, rounding=ROUND_HALF_UP))
+    last = cents - each * (count - 1)
+    if last < 0:
+        each = cents // count
+        last = cents - each * (count - 1)
+    return [each / 100] * (count - 1) + [last / 100]
+
+
+def payment(balance, rate, months):
+    if months < 1 or rate < 0 or balance < 0:
+        raise ValueError("Invalid principal, rate or term.")
+    i = rate / 1200
+    return balance * i / (1 - (1 + i) ** -months) if i else balance / months
+
+
+def amortize(
+    balance,
+    rate,
+    emi,
+    term,
+    extra=0,
+    fee=0,
+    lock=0,
+    allow_close=True,
+    start="2027-01",
+    changes=None,
+):
+    """Monthly reducing balance. Fees apply only to principal paid over the EMI."""
+    if min(balance, rate, emi, extra, fee, lock) < 0 or term < 1:
+        raise ValueError("Check loan terms.")
+    rows = []
+    for t in range(1200):
+        if balance < 0.005:
+            break
+        d = label(month(start) + t)
+        opts = (changes or {}).get(d, {})
+        regular = opts.get("emi", emi)
+        interest = balance * rate / 1200
+        due = balance + interest
+        prepay = min(max(0, due - regular), opts.get("extra", extra)) if t >= lock else 0
+        if not allow_close and regular + prepay >= due and regular < due:
+            prepay = 0
+        principal = min(balance, regular + prepay - interest)
+        if principal <= 0:
+            raise ValueError("Payment does not cover interest. Check rate and EMI.")
+        balance -= principal
+        charge = prepay * fee / 100
+        rows.append(
+            dict(
+                month=d,
+                interest=interest,
+                principal=principal,
+                fee=charge,
+                payment=principal + interest + charge,
+                balance=balance,
+                beyond_term=t >= term,
+            )
+        )
+    if balance >= 0.005:
+        raise ValueError("Loan will not close within 100 years.")
+    return rows
+
+
+def loan_table(plan, fast=True):
+    result = []
+    for loan in plan["loans"]:
+        if not loan["include"]:
+            continue
+        result.append(
+            amortize(
+                loan["balance"],
+                loan["rate"],
+                loan["emi"],
+                loan["term"],
+                loan["extra"] if fast else 0,
+                loan["fee"],
+                loan["lock"],
+                loan["allow_close"],
+                plan["start"],
+                loan.get("changes") if fast else None,
+            )
+        )
+    return result
+
+
+A = (
+    "Treasury bills",
+    "Government securities",
+    "Liquid funds",
+    "Money market",
+    "Short duration",
+    "Bank deposits",
+    "Accessible cash",
+)
+B = (
+    "Indian index",
+    "Flexi-cap",
+    "International",
+    "Gold ETF",
+    "Direct equity",
+    "Bonds",
+    "REITs",
+    "Commodities",
+    "Other",
+)
+EQUITY = B[:3] + (B[4],)
+FLOWS = (
+    "salary_a",
+    "salary_b",
+    "bonus",
+    "overtime",
+    "expenses",
+    "household",
+    "chit",
+    "emi",
+    "extra",
+    "sip",
+    "side",
+    "operations",
+    "charges",
+)
+
+
+def defaults():
+    start = "2027-01"
+    p = {k: 0.0 for k in FLOWS}
+    p.update(
+        start=start,
+        years=30,
+        salary_growth=0.0,
+        expense_growth=0.0,
+        starts={k: start for k in FLOWS},
+        ends={},
+        overrides={},
+        salary_status=["Estimated", "Estimated"],
+        side_tax=0.0,
+        side_share=100.0,
+        setup=0.0,
+        chit_payout=0.0,
+        payout_date="",
+        chit_status="Pending Verification",
+        personal=0.0,
+        personal_start=start,
+        personal_months=6,
+        target_close="2029-06",
+        release=False,
+        loans=[],
+        detailed=False,
+        share=80.0,
+        reserve=0.0,
+        reserve_low=0.0,
+        inflation=0.0,
+        timing="End",
+        invest_start=start,
+        invest_end="2056-12",
+        mid=0.0,
+        mid_cost=0.0,
+        mid_date="",
+        direct=0.0,
+        regular=0.0,
+        mid_rate=0.0,
+        fixed=0.0,
+        fixed_rate=0.0,
+        maturity="",
+        proceeds=0.0,
+        renewal=None,
+        cycle=5,
+        fixed_tax=0.0,
+        tax=0.0,
+        reported=True,
+        side_target=0.0,
+        purchase="2030-01",
+        price=0.0,
+        down=0.0,
+        home_rate=8.5,
+        term=15,
+        registration=0.0,
+        stamp=0.0,
+        interiors=0.0,
+        other=0.0,
+        buy=False,
+        book=False,
+        booking="2028-01",
+        deposit=0.0,
+        milestones={},
+        apply="2029-07",
+        disburse="2030-01",
+        delay=0,
+        cancel="",
+        refund=0.0,
+        refund_delay=0,
+        agreements=[False] * 3,
+        shock=0.0,
+        shock_date="2028-01",
+        shock_cost=0.0,
+        lost="",
+        unemployment=0,
+        fire_spend=0.0,
+        withdrawal=4.0,
+        mix={},
+    )
+    p["starts"]["side"] = p["starts"]["operations"] = "2027-07"
+    for name, weight in zip(A + B, (20, 10, 20, 15, 10, 10, 15, 40, 25, 20, 15, 0, 0, 0, 0, 0)):
+        p["mix"][name] = dict(
+            weight=float(weight),
+            rate=0.0,
+            tax=0.0,
+            maturity="",
+            immediate=name == A[-1],
+            credit="Review",
+            duration="Review",
+        )
+    return p
+
+
+def validate(p):
+    if p["start"] != "2027-01":
+        raise ValueError("The household projection starts in January 2027.")
+    for k in FLOWS:
+        if p["ends"].get(k) and month(p["ends"][k]) < month(p["starts"][k]):
+            raise ValueError("A monthly commitment ends before it starts.")
+    if month(p["personal_start"]) < month(p["start"]):
+        raise ValueError("Enter the commitment remaining at the start of the plan.")
+    if not 1 <= p["personal_months"] <= 360 or not 0 < p["withdrawal"] <= 100:
+        raise ValueError("Check instalment count and withdrawal rate.")
+    if p["renewal"] is not None:
+        monthly(p["renewal"])
+    for loan in p["loans"]:
+        if loan["include"] and (loan["balance"] <= 0 or loan["emi"] <= 0):
+            raise ValueError("Complete the included loan balance and EMI.")
+        for d, override in loan.get("changes", {}).items():
+            month(d)
+            if any(v < 0 or not isfinite(v) for v in override.values()):
+                raise ValueError("Invalid loan override.")
+    for names in (A, B):
+        weights = [p["mix"][k]["weight"] for k in names]
+        if min(weights) < 0 or not isclose(sum(weights), 100, abs_tol=1e-7):
+            raise ValueError(f"Allocation including {names[0]} must total 100%.")
+    for n in A + B:
+        a = p["mix"][n]
+        monthly(a["rate"])
+        if not 0 <= a["tax"] <= 100:
+            raise ValueError("Check estimated tax percentages.")
+        if a["maturity"]:
+            month(a["maturity"])
+    for k in ("share", "side_share", "tax", "side_tax", "fixed_tax", "refund", "shock"):
+        if not 0 <= p[k] <= 100:
+            raise ValueError("Percentages must be between 0 and 100.")
+    for k in (
+        *FLOWS,
+        "personal",
+        "setup",
+        "chit_payout",
+        "reserve",
+        "mid",
+        "fixed",
+        "proceeds",
+        "registration",
+        "stamp",
+        "interiors",
+        "other",
+        "price",
+        "down",
+        "deposit",
+        "home_rate",
+    ):
+        if p[k] < 0 or not isfinite(p[k]):
+            raise ValueError("Use non-negative amounts and borrowing rates.")
+    for d, changes in p["overrides"].items():
+        month(d)
+        if any(k not in FLOWS or v < 0 or not isfinite(v) for k, v in changes.items()):
+            raise ValueError("Invalid monthly override.")
+    if not 1 <= p["years"] <= 30 or p["cycle"] < 1 or p["term"] < 1:
+        raise ValueError("Check projection and loan terms.")
+    if month(p["invest_start"]) > month(p["invest_end"]):
+        raise ValueError("Investment end precedes start.")
+    if p["reserve_low"] > p["reserve"]:
+        raise ValueError("Emergency minimum exceeds target.")
+    if p["down"] > p["price"] or (p["buy"] and not p["price"]):
+        raise ValueError("Check property price and down payment.")
+    if p["payout_date"]:
+        month(p["payout_date"])
+    if p["chit_payout"] and not p["payout_date"]:
+        raise ValueError("Choose a month for the planned chit payout.")
+    if p["detailed"] and not any(loan["include"] for loan in p["loans"]):
+        raise ValueError("Select at least one complete loan before switching to schedules.")
+    if p["book"]:
+        if p["cancel"] and month(p["cancel"]) == month(p["booking"]):
+            raise ValueError("Cancellation must be after the booking month.")
+        if p["deposit"] <= 0 or p["price"] <= 0:
+            raise ValueError("Enter a booking amount and price.")
+        if not month(p["start"]) <= month(p["booking"]) < month(p["purchase"]) + p["delay"]:
+            raise ValueError("Book inside the projection before possession.")
+        if not month(p["apply"]) <= month(p["disburse"]) or month(p["disburse"]) < month(
+            p["booking"]
+        ):
+            raise ValueError("Check application and disbursement dates.")
+        if p["cancel"] and not month(p["booking"]) <= month(p["cancel"]) < min(
+            month(p["disburse"]), month(p["purchase"]) + p["delay"]
+        ):
+            raise ValueError("Cancellation must precede disbursement and possession.")
+        if p["deposit"] + sum(p["milestones"].values()) > p["down"]:
+            raise ValueError("Early buyer payments exceed the down payment. Increase buyer equity.")
+        for d, v in p["milestones"].items():
+            if not month(p["booking"]) <= month(d) < month(p["purchase"]) + p["delay"] or v < 0:
+                raise ValueError("Check construction payments before possession.")
+    if p["maturity"] and month(p["maturity"]) < month(p["start"]):
+        raise ValueError("Review past fixed-income maturity.")
+    for k in ("mid_rate", "fixed_rate", "inflation", "salary_growth", "expense_growth"):
+        monthly(p[k])
+
+
+def mortgage(p, term=None, price=None):
+    price = p["price"] if price is None else price
+    n = (term or p["term"]) * 12
+    balance = max(0.0, price - p["down"])
+    emi = payment(balance, p["home_rate"], n)
+    return dict(
+        principal=balance,
+        emi=emi,
+        interest=emi * n - balance,
+        repayment=emi * n,
+        ltv=100 * balance / price if price else 0.0,
+    )
+
+
+def budget(p, m):
+    d = label(m)
+    result = {}
+    for k in FLOWS:
+        start = month(p["starts"][k])
+        n = (m - start) // 12
+        value = p[k] if m >= start and (not p["ends"].get(k) or m <= month(p["ends"][k])) else 0.0
+        if k in ("salary_a", "salary_b"):
+            value *= (1 + p["salary_growth"] / 100) ** max(n, 0)
+        if k in ("expenses", "household"):
+            value *= (1 + p["expense_growth"] / 100) ** max(n, 0)
+        if k in ("emi", "extra") and p["release"] and m > month(p["target_close"]):
+            value = 0.0
+        result[k] = p["overrides"].get(d, {}).get(k, value)
+    if 0 <= m - month(p["shock_date"]) < p["unemployment"] and p["lost"]:
+        result[p["lost"]] = 0.0
+    return result
+
+
+def project(p, opening=None):
+    """Opening values are mutually exclusive buckets of reconciled holdings only."""
+    validate(p)
+    o = opening or {}
+    start = month(p["start"])
+    target = month(p["purchase"]) + p["delay"]
+    pay = instalments(p["personal"], p["personal_months"])
+    owed = p["personal"]
+    schedules = loan_table(p) if p["detailed"] else []
+    bank_debt = sum(loan["balance"] for loan in p["loans"] if loan["include"]) if schedules else 0.0
+    receivable = o.get("Chit receivable", 0.0)
+    fixed = p["fixed"] if p["reported"] else o.get("Fixed", 0.0)
+    mid = p["mid"] if p["reported"] else o.get("Mid-Cap", 0.0)
+    reserve, cash, other = (o.get(k, 0.0) for k in ("Emergency", "Cash", "Other"))
+    balances = dict.fromkeys(A + B, 0.0)
+    balances[A[-1]] = o.get("Home", 0.0)
+    rates = {k: monthly(p["mix"][k]["rate"]) for k in balances}
+    maturity = month(p["maturity"]) if p["maturity"] else None
+    fixed_rate = p["fixed_rate"] if maturity else 0.0
+    fixed_basis = fixed
+    house = mortgage(p)
+    costs = sum(p[k] for k in ("registration", "stamp", "interiors", "other"))
+    booked = prop = loan = arrears = opportunity = refund_due = 0.0
+    cancelled = failed = purchased = False
+    loan_start = month(p["disburse"]) if p["book"] else target
+    rows = []
+
+    def available(k):
+        a = p["mix"][k]
+        return a["immediate"] or (a["maturity"] and month(a["maturity"]) <= m)
+
+    def spend(amount):
+        for k in reversed(A):
+            if available(k):
+                take = min(balances[k], amount)
+                balances[k] -= take
+                amount -= take
+        return amount
+
+    def net():
+        return (
+            sum(balances.values())
+            + cash
+            + reserve
+            + other
+            + receivable
+            + mid
+            + fixed
+            + booked
+            + prop
+            + refund_due
+            - loan
+            - owed
+            - bank_debt
+            - arrears
+        )
+
+    for i in range(12 * p["years"]):
+        m = start + i
+        d = label(m)
+        opening_net = net()
+        f = budget(p, m)
+        investing = month(p["invest_start"]) <= m <= month(p["invest_end"])
+        if not investing:
+            f["sip"] = 0.0
+        salary = sum(f[k] for k in ("salary_a", "salary_b", "bonus", "overtime"))
+        setup = p["setup"] if m == month(p["starts"]["side"]) else 0.0
+        business = f["side"] - f["operations"] - setup
+        side_tax = max(0.0, business) * p["side_tax"] / 100
+        side = business - side_tax
+        payout = p["chit_payout"] if p["payout_date"] == d else 0.0
+        converted = min(receivable, payout)
+        receivable -= converted
+        j = m - month(p["personal_start"])
+        personal = pay[j] if 0 <= j < len(pay) else 0.0
+        owed = max(0.0, owed - personal)
+        debt_cost = f["emi"] + f["extra"]
+        interest = reduction = fees = 0.0
+        if schedules:
+            lines = [s[i] for s in schedules if i < len(s)]
+            debt_cost, interest, reduction, fees = (
+                sum(r[k] for r in lines) for k in ("payment", "interest", "principal", "fee")
+            )
+            bank_debt = sum(r["balance"] for r in lines)
+        shock = m == month(p["shock_date"])
+        surprise = p["shock_cost"] if shock else 0.0
+        out = sum(f[k] for k in ("expenses", "household", "chit", "charges", "sip"))
+        out += surprise + debt_cost + personal
+        # Property events happen before this month's salary is received.
+        early = closing = pre_emi = home_emi = home_interest = refund = loss = 0.0
+        if p["book"] and not (cancelled or failed or purchased):
+            if p["cancel"] == d:
+                cancelled = True
+                refund_due = booked * p["refund"] / 100
+                loss = booked - refund_due
+                booked = 0.0
+            else:
+                due = (p["deposit"] if p["booking"] == d else 0.0) + p["milestones"].get(d, 0.0)
+                if due > 0:
+                    if due > sum(balances[k] for k in A if available(k)) + 1e-6:
+                        failed = True
+                    else:
+                        spend(due)
+                        booked += due
+                        early = due
+                if m == loan_start and m < target and not failed:
+                    loan = house["principal"]
+                    booked += loan
+        if cancelled and m == month(p["cancel"]) + p["refund_delay"]:
+            refund, refund_due = refund_due, 0.0
+            balances[A[-1]] += refund
+        if loan and not purchased:
+            pre_emi = loan * p["home_rate"] / 1200
+        available_now = sum(balances[k] for k in A if available(k))
+        remaining = max(0.0, p["price"] - booked)
+        need = max(0.0, remaining - (0 if loan else house["principal"])) + costs
+        gap = max(0.0, need - available_now) + max(0.0, p["reserve"] - reserve) + arrears
+        if purchased:
+            gap = need = 0.0
+        ready = gap < 0.005 and not (failed or cancelled) and loan_start <= target
+        if m == target and (p["buy"] or p["book"]) and ready:
+            spend(need)
+            closing, prop, booked = need, p["price"], 0.0
+            purchased = True
+            loan = house["principal"]
+            pre_emi = 0.0
+        if purchased and loan > 0.005:
+            home_interest = loan * p["home_rate"] / 1200
+            home_emi = min(loan + home_interest, house["emi"])
+            loan = max(0.0, loan + home_interest - home_emi)
+        out += home_emi + pre_emi
+        surplus = salary - out
+        free = surplus + side + payout
+        shortfall = max(0.0, -free)
+        draw = min(reserve, shortfall)
+        reserve -= draw
+        missing = shortfall - draw
+        use_cash = min(cash, missing)
+        cash -= use_cash
+        missing = spend(missing - use_cash)
+        arrears += missing
+        invest = max(0.0, free)
+        cover = min(arrears, invest)
+        arrears -= cover
+        invest -= cover
+        if not investing:
+            cash += invest
+            invest = 0.0
+        side_alloc = min(invest, max(0.0, side))
+        a = (invest - side_alloc) * p["share"] / 100 + side_alloc * p["side_share"] / 100
+        b = invest - a
+        top_up = min(a, max(0.0, p["reserve"] - reserve))
+        contrib = {k: (a - top_up if k in A else b) * p["mix"][k]["weight"] / 100 for k in balances}
+        gains = taxes = 0.0
+        beginning = p["timing"] == "Beginning"
+
+        def grow(value, amount, rate, tax, crash=False):
+            nonlocal gains, taxes
+            base = value + (amount if beginning else 0.0)
+            gain = base * ((1 + rate) * (1 - p["shock"] / 100 if shock and crash else 1) - 1)
+            drag = max(0.0, gain) * tax / 100
+            gains += gain
+            taxes += drag
+            return value + amount + gain - drag
+
+        for k in balances:
+            balances[k] = grow(balances[k], contrib[k], rates[k], p["mix"][k]["tax"], k in EQUITY)
+        reserve = grow(reserve, top_up, rates[A[-1]], p["mix"][A[-1]]["tax"])
+        mid = grow(mid, f["sip"], monthly(p["mid_rate"]), p["tax"], True)
+        matured = 0.0
+        if maturity and fixed:
+            before = fixed
+            fixed *= 1 + monthly(fixed_rate)
+            if m == maturity:
+                if d == p["maturity"] and p["proceeds"]:
+                    fixed = p["proceeds"]
+                drag = max(0.0, fixed - fixed_basis) * p["fixed_tax"] / 100
+                taxes += drag
+                fixed -= drag
+                matured = fixed_basis = fixed
+                fixed_rate = p["renewal"] if p["renewal"] is not None else 0.0
+                maturity = m + 12 * p["cycle"] if p["renewal"] is not None else None
+                gains += drag
+            gains += fixed - before
+        if not purchased and not cancelled and m < target:
+            opportunity += (opportunity + max(0.0, booked - loan)) * sum(
+                rates[k] * p["mix"][k]["weight"] / 100 for k in A
+            )
+        accessible = sum(balances[k] for k in A if available(k))
+        home = sum(balances[k] for k in A)
+        debt = bank_debt + loan + owed + arrears
+        wealth = net()
+        disposable = free + home_emi + pre_emi - payout - house["emi"]
+        if purchased and not home_emi:
+            disposable = free - payout
+        income = salary + side
+        rows.append(
+            dict(
+                month=d,
+                opening=opening_net,
+                salary=salary,
+                net_side=side,
+                scope="Selected schedules" if schedules else "Partial · excludes bank principal",
+                as_of="Projected",
+                side_tax=side_tax,
+                setup=setup,
+                payout=payout,
+                converted_receivable=converted,
+                chit_receivable=receivable,
+                debt_payment=debt_cost,
+                debt_interest=interest,
+                debt_principal=reduction,
+                debt_fees=fees,
+                personal=personal,
+                surprise=surprise,
+                commitments=out,
+                salary_surplus=surplus,
+                free=free,
+                deficit=shortfall,
+                unfunded=arrears,
+                contribution_a=a,
+                contribution_b=b,
+                contributions=a + b + f["sip"],
+                gains=gains,
+                investment_tax=taxes,
+                withdrawals=shortfall - missing + early + closing,
+                reserve_draw=draw,
+                reserve=reserve,
+                home=home,
+                home_available=accessible,
+                diversified=sum(balances[k] for k in B),
+                mid=mid,
+                fixed=fixed,
+                maturity=matured,
+                cash=cash,
+                other=other,
+                liquid=cash + reserve + accessible,
+                restricted=fixed + home - accessible + booked + refund_due + receivable,
+                available_at_open=available_now,
+                reserve_at_open=rows[-1]["reserve"] if rows else o.get("Emergency", 0.0),
+                fees_and_taxes=taxes + side_tax + fees + f["charges"] + (costs if closing else 0.0),
+                net=wealth,
+                real=wealth / (1 + p["inflation"] / 100) ** ((i + 1) / 12),
+                debt=debt,
+                existing_debt=bank_debt if schedules else None,
+                commitment_left=owed,
+                mortgage=loan,
+                property=prop,
+                home_emi=home_emi,
+                home_interest=home_interest,
+                pre_emi=pre_emi,
+                booking_payment=early,
+                closing=closing,
+                builder_credit=booked,
+                refund=refund,
+                cancellation_loss=loss,
+                opportunity=opportunity,
+                remaining=0 if purchased or cancelled else remaining,
+                buyer_cash_due=need if not (purchased or cancelled) else 0.0,
+                readiness_gap=gap,
+                ready=ready,
+                purchased=purchased,
+                booking_failed=failed,
+                cancelled=cancelled,
+                disposable=disposable,
+                dti=100 * (house["emi"] + debt_cost + personal) / income if income > 0 else None,
+                **{f"input_{k}": v for k, v in f.items()},
+                **balances,
+            )
+        )
+    return rows
+
+
+def scenarios(p):
+    variants = {}
+    for name, delta in (("Conservative", -3), ("Base", 0), ("Optimistic", 3), ("Market crash", 0)):
+        q = deepcopy(p)
+        for k in A + B:
+            q["mix"][k]["rate"] = max(-99.0, q["mix"][k]["rate"] + delta)
+        q["mid_rate"] = max(-99.0, q["mid_rate"] + delta)
+        if name == "Market crash":
+            q["shock"] = 35.0
+        variants[name] = q
+    return variants
+
+
+def stresses(p):
+    shocks = {
+        "No side income": dict(side=0.0),
+        "Rate +2 pp": dict(home_rate=p["home_rate"] + 2),
+        "Possession +12 months": dict(delay=p["delay"] + 12),
+        "Unexpected expense": dict(shock_cost=p["salary_a"] + p["salary_b"]),
+        "Chit +6 months": dict(
+            payout_date=label(month(p["payout_date"]) + 6) if p["payout_date"] else ""
+        ),
+        "Existing loans +12 months": dict(target_close=label(month(p["target_close"]) + 12)),
+    }
+    if p["detailed"]:
+        shocks["Regular payments only"] = shocks.pop("Existing loans +12 months")
+    elif not p["release"]:
+        shocks["Payments continue"] = shocks.pop("Existing loans +12 months")
+    for person, display in zip(
+        ("salary_a", "salary_b"), p.get("members", ["Partner A", "Partner B"])
+    ):
+        for n in (6, 12):
+            shocks[f"{display} income lost · {n}m"] = dict(lost=person, unemployment=n)
+    for pct in (20, 30, 40):
+        shocks[f"Equity −{pct}%"] = dict(shock=pct)
+    for name, changes in shocks.items():
+        q = deepcopy(p)
+        q.update(changes)
+        if name == "No side income":
+            for v in q["overrides"].values():
+                v.pop("side", None)
+        if name == "Regular payments only":
+            for loan in q["loans"]:
+                loan.update(extra=0.0, lock=1200)
+                loan["changes"] = {}
+        yield name, q

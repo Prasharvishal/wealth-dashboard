@@ -1,0 +1,409 @@
+"""Offline tests. No network access, no writes to the user's ledger."""
+
+import json
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import db
+import vault_engine as e
+import vault_records as rec
+
+HERE = Path(__file__).resolve().parent
+PRIVATE = HERE / ".streamlit"
+BENCH = PRIVATE / "benchmarks.private.json"
+
+
+@unittest.skipUnless(BENCH.exists(), "Private acceptance fixture unavailable")
+class HouseholdBenchmarks(unittest.TestCase):
+    def setUp(self):
+        self.p = json.loads((PRIVATE / "vault-plan.json").read_text())
+        self.v = json.loads(BENCH.read_text())
+
+    def check(self, name, value, tolerance=0.005):
+        # Keep actual data out of failure messages.
+        self.assertTrue(abs(value - self.v[name]) < tolerance, name)
+
+    def test_salary_periods(self):
+        r = e.project(self.p)
+        for key, first, last in (
+            ("first", 0, 6),
+            ("middle", 6, 30),
+            ("last", 30, 36),
+            ("total", 0, 36),
+        ):
+            self.check(key, sum(t["salary_surplus"] for t in r[first:last]))
+        self.assertTrue(round(sum(t["personal"] for t in r), 2) == self.p["personal"])
+        self.assertTrue(r[5]["commitment_left"] < 0.005 and r[6]["personal"] == 0)
+
+    def test_allocations(self):
+        rows = e.project(self.p)[:36]
+        for field, target in (
+            ("contribution_a", "a"),
+            ("contribution_b", "b"),
+            ("input_sip", "sip"),
+        ):
+            self.check(target, sum(r[field] for r in rows))
+
+    def test_side(self):
+        rows = e.project({**self.p, "side": self.v["side"]})[:36]
+        self.check("extra", sum(r["net_side"] for r in rows))
+        self.check("all_a", sum(r["contribution_a"] for r in rows))
+
+    def test_illustrations_before_tax(self):
+        for k in e.A + e.B:
+            self.p["mix"][k]["rate"] = 6 if k in e.A else 12
+        t = e.project({**self.p, "mid_rate": 18})[35]
+        self.check("growth_a", t["home"] + t["reserve"], 500)
+        self.check("growth_b", t["diversified"], 500)
+        self.check("growth_c", t["mid"], 500)
+
+
+class Model(unittest.TestCase):
+    def setUp(self):
+        self.p = {**e.defaults(), "years": 4}
+
+    def test_emi(self):
+        self.assertAlmostEqual(e.payment(10000, 8, 10), 1037.03208936, 5)
+        self.assertEqual(e.payment(1200, 0, 12), 100)
+        terms = e.mortgage({**self.p, "price": 1000, "down": 200, "home_rate": 0, "term": 10})
+        self.assertEqual((terms["ltv"], terms["interest"]), (80, 0))
+
+    def test_principal_interest_fee_and_foreclosure(self):
+        r = e.amortize(1000, 12, 100, 12)
+        s = e.amortize(1000, 12, 100, 12, 50, 2, 1)
+        self.assertEqual(r[0]["interest"], 10)
+        self.assertEqual(s[0]["fee"], 0)
+        self.assertEqual(s[1]["fee"], 1)
+        self.assertAlmostEqual(sum(t["principal"] for t in s), 1000)
+        self.assertLess(len(s), len(r))
+        self.assertEqual(s[-1]["balance"], 0)
+        self.assertEqual(len(e.amortize(120, 0, 100, 2, 20, 0, 0, False)), 2)
+        with self.assertRaises(ValueError):
+            e.amortize(1000, 12, 10, 100)
+
+    def test_scheduled_debt_replaces_budget(self):
+        loan = dict(
+            balance=1000,
+            rate=12,
+            emi=110,
+            term=12,
+            extra=10,
+            fee=0,
+            lock=0,
+            allow_close=True,
+            include=True,
+        )
+        r = e.project({**self.p, "detailed": True, "loans": [loan], "emi": 999, "salary_a": 200})
+        self.assertEqual(r[0]["salary_surplus"], 80)
+        self.assertEqual(r[0]["debt"], 890)
+        self.assertAlmostEqual(r[0]["net"], -810)
+        self.assertEqual(r[12]["debt_payment"], 0)
+
+    def test_months_overrides_and_growth(self):
+        p = self.p
+        p.update(salary_a=100, salary_growth=10, emi=10, overrides={"2027-03": {"emi": 1}})
+        p["starts"]["salary_a"] = "2027-02"
+        p["ends"]["emi"] = "2027-04"
+        r = e.project(p)
+        self.assertEqual(r[0]["salary"], 0)
+        self.assertEqual(r[2]["salary_surplus"], 99)
+        self.assertAlmostEqual(r[13]["salary_surplus"], 110)
+
+    def test_deficit_never_invested(self):
+        t = e.project({**self.p, "expenses": 8, "salary_a": 2}, {"Emergency": 4, "Cash": 1})[0]
+        self.assertEqual(
+            (t["reserve"], t["unfunded"], t["contribution_a"], t["net"]), (0, 1, 0, -1)
+        )
+
+    def test_side_tax_costs(self):
+        p = {**self.p, "setup": 20, "operations": 10, "side_tax": 10, "side": 50}
+        r = e.project(p)
+        self.assertEqual((r[5]["net_side"], r[6]["net_side"], r[7]["net_side"]), (0, 18, 36))
+        self.assertAlmostEqual(r[7]["contribution_a"], 36)
+
+    def test_compound_timing_and_losses(self):
+        p = {**self.p, "salary_a": 20, "sip": 20, "mid": 100, "mid_rate": -10}
+        r = e.project(p)
+        s = e.project({**p, "timing": "Beginning"})
+        self.assertAlmostEqual(r[0]["mid"], 100 * 0.9 ** (1 / 12) + 20)
+        self.assertAlmostEqual(s[0]["mid"], 120 * 0.9 ** (1 / 12))
+        self.assertAlmostEqual(e.project({**p, "sip": 0})[11]["mid"], 90)
+        self.assertEqual(r[0]["contribution_a"], 0)
+
+    def test_allocation_guard(self):
+        for k in e.A[0], e.B[0]:
+            p = e.defaults()
+            p["mix"][k]["weight"] += 1
+            with self.assertRaises(ValueError):
+                e.project(p)
+        with self.assertRaises(ValueError):
+            e.project({**self.p, "share": 101})
+
+    def test_opening_replacement(self):
+        o = {"Mid-Cap": 90, "Fixed": 70, "Other": 20}
+        p = {**self.p, "mid": 100, "fixed": 100}
+        self.assertEqual(e.project(p, o)[0]["net"], 220)
+        self.assertEqual(e.project({**p, "reported": False}, o)[0]["net"], 180)
+        self.assertEqual(e.project(p, o)[0]["liquid"], 0)
+
+    def test_payout_replaces_receivable(self):
+        p = {**self.p, "payout_date": "2027-03", "chit_payout": 100}
+        rows = e.project(p, {"Chit receivable": 100})
+        self.assertAlmostEqual(rows[2]["net"], 100)
+        self.assertAlmostEqual(rows[2]["chit_receivable"], 0)
+        self.assertAlmostEqual(sum(r["payout"] for r in rows), 100)
+
+    def test_maturity_replaces_accrual(self):
+        p = {
+            **self.p,
+            "fixed": 100,
+            "fixed_rate": 10,
+            "maturity": "2027-12",
+            "proceeds": 120,
+            "fixed_tax": 10,
+            "renewal": 5,
+            "cycle": 1,
+        }
+        r = e.project(p)
+        self.assertAlmostEqual(r[11]["fixed"], 118)
+        self.assertAlmostEqual(r[23]["fixed"], 118 + 118 * 0.05 * 0.9)
+        self.assertEqual(r[23]["liquid"], 0)
+
+    def home(self, **kwargs):
+        return {
+            **self.p,
+            "price": 1000,
+            "down": 400,
+            "home_rate": 0,
+            "term": 10,
+            "book": True,
+            "deposit": 100,
+            "milestones": {"2029-01": 100},
+            "reserve": 50,
+            **kwargs,
+        }
+
+    def test_booking_paid_once(self):
+        p = self.home()
+        r = e.project(p, {"Home": 400, "Emergency": 50})
+        self.assertEqual(r[12]["home"], 300)
+        self.assertEqual(r[12]["remaining"], 900)
+        self.assertEqual(r[24]["remaining"], 800)
+        self.assertTrue(r[36]["purchased"])
+        self.assertEqual(r[36]["closing"], 200)
+        self.assertEqual(r[36]["mortgage"], 595)
+        self.assertAlmostEqual(r[36]["net"], 450)
+        self.assertEqual(r[36]["reserve"], 45)  # no pay, EMI draws reserve after purchase
+
+    def test_delayed_possession_and_pre_emi(self):
+        p = self.home(delay=3, home_rate=12, salary_a=10, share=0)
+        r = e.project(p, {"Home": 400, "Emergency": 50})
+        self.assertAlmostEqual(sum(t["pre_emi"] for t in r), 18)
+        self.assertEqual(r[36]["builder_credit"], 800)
+        self.assertEqual(r[39]["closing"], 200)
+        self.assertTrue(r[39]["purchased"])
+
+    def test_insufficient_and_restricted(self):
+        r = e.project(self.home(fixed=1000, mid=1000), {"Emergency": 200})
+        self.assertTrue(r[12]["booking_failed"])
+        self.assertFalse(r[36]["purchased"])
+        self.assertEqual(r[36]["reserve"], 200)
+        self.assertFalse(e.project(self.home(), {"Home": 400, "Emergency": 40})[36]["purchased"])
+
+    def test_cancel_and_refund(self):
+        r = e.project(self.home(cancel="2028-02", refund=80, refund_delay=2), {"Home": 400})
+        self.assertEqual(r[13]["cancellation_loss"], 20)
+        self.assertEqual(r[15]["home"], 380)
+        self.assertEqual(r[-1]["property"], 0)
+        self.assertEqual(r[-1]["net"], 380)
+
+    def test_stress(self):
+        p = {**self.p, "shock_date": "2027-01", "mid": 100, "salary_a": 9, "salary_b": 11}
+        variants = dict(e.stresses(p))
+        self.assertEqual(len(variants), 13)
+        self.assertEqual(e.project(variants["Equity −40%"])[0]["mid"], 60)
+        self.assertEqual(e.project(variants["Partner A income lost · 6m"])[5]["salary"], 11)
+        self.assertEqual(e.project(variants["Partner A income lost · 6m"])[6]["salary"], 20)
+
+    def test_historical_xirr(self):
+        r, n = rec.historical_return([dict(date="2021-01-01", amount=-100)], "2022-01-01", 110)
+        self.assertAlmostEqual(r, 0.1, 5)
+        self.assertEqual(n, 1)
+        with self.assertRaises(ValueError):
+            rec.historical_return([], "2022-01-01", 110)
+
+
+class Storage(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        mock = patch.multiple(
+            db, DB_PATH=temp.name + "/test.db", _BACKEND="sqlite", _TURSO_ERROR=None
+        )
+        credentials = patch.object(db, "_turso_creds", return_value=(None, None))
+        credentials.start()
+        self.addCleanup(credentials.stop)
+        mock.start()
+        self.addCleanup(mock.stop)
+        db.init_db()
+        db.add_holding("Synthetic", "Other", "manual", "", 2, 10, "2024-01-01", 12)
+        self.row = db.get_holdings()[0]
+        db._ensure_transactions_table()
+        db.execute(
+            "INSERT INTO transactions(date,holding_id,asset_name,kind,units,amount) VALUES('2024-01-01',1,'Synthetic','BUY',2,20)"
+        )
+        self.data = dict(
+            role="Other", life="Active", status="Verified", asof="2024-01-01", notes="Test"
+        )
+
+    def current(self):
+        h, loans, t, rev, _ = rec.snapshot()
+        return rec.inventory(h, loans, t, rec.latest(rev))
+
+    def test_additive_and_scenario_isolation(self):
+        before = db.get_holdings()
+        rec.save("scenario", "Test", dict(plan=e.defaults()), "tester")
+        rec.save("scenario", "Test", dict(plan={**e.defaults(), "years": 3}), "tester", 1)
+        self.assertEqual(rec.latest(rec.snapshot()[3])[("scenario", "Test")]["plan"]["years"], 3)
+        self.assertEqual(before, db.get_holdings())
+        self.assertEqual(db.query_scalar("pragma integrity_check"), "ok")
+
+    def test_reconciliation_and_stale_edit(self):
+        rec.save("holding", 1, self.data, "tester", original=self.row, changes={"quantity": 3.0})
+        self.assertEqual(rec.totals(self.current())["net"], 36)
+        with self.assertRaises(sqlite3.IntegrityError):
+            rec.save(
+                "holding", 1, self.data, "tester", 1, original=self.row, changes={"quantity": 4.0}
+            )
+        self.assertEqual(len(rec.snapshot()[3]), 1)
+        db.update_holding(1, manual_price=18.0)
+        self.assertEqual(rec.totals(self.current())["net"], 0)
+
+    def test_archive_excludes_and_preserves(self):
+        for i, life in enumerate(["Archived", "Closed", "Redeemed"]):
+            rec.save("holding", 1, {**self.data, "life": life}, "tester", i, original=self.row)
+            self.assertEqual(rec.totals(self.current(), False)["net"], 0)
+            self.assertFalse(db.get_holdings())
+            self.assertEqual(len(db.get_transactions()), 1)
+        rec.save("holding", 1, self.data, "tester", 3, original=self.row)
+        self.assertEqual(len(db.get_holdings()), 1)
+
+    def test_loan_edit_and_close(self):
+        db.add_liability("Synthetic loan", 100, 120, emi=12, rate_pct=6, tenure_months=10)
+        original = db.get_liabilities()[0]
+        data = {**self.data, "role": "Loan"}
+        rec.save(
+            "liability",
+            original["id"],
+            data,
+            "tester",
+            original=original,
+            changes={"outstanding": 80.0},
+        )
+        edited = db.get_liabilities()[0]
+        self.assertEqual(edited["outstanding"], 80)
+        self.assertEqual(rec.totals(self.current())["net"], -80)
+        rec.save(
+            "liability", edited["id"], {**data, "life": "Closed"}, "tester", 1, original=edited
+        )
+        self.assertEqual(rec.totals(self.current())["net"], 0)
+        self.assertFalse(db.get_liabilities())
+        self.assertEqual(len(rec.snapshot()[1]), 1)
+
+    def test_sold_and_partial_sales(self):
+        db.execute(
+            "INSERT INTO transactions(date,holding_id,asset_name,kind,units,amount) VALUES('2025-01-01',1,'Synthetic','SELL',1,10)"
+        )
+        self.assertTrue(db.get_holdings())
+        db.execute(
+            "INSERT INTO transactions(date,holding_id,asset_name,kind,units,amount) VALUES('2025-01-02',1,'Synthetic','SELL',1,10)"
+        )
+        self.assertFalse(db.get_holdings())
+
+    def test_shared_gate_fails_closed(self):
+        import vault_login as login
+
+        current, old = os.urandom(24).hex(), os.urandom(24).hex()
+        db._atomic_batch(login.provision(current))
+        with patch.object(db, "backend_name", return_value="turso"):
+            self.assertEqual(login.check(old, old, True), "invalid")
+            self.assertEqual(login.check(current, old, True), "ok")
+            db._atomic_batch(login.provision(old))
+            self.assertEqual(login.check(current, current, True), "invalid")
+            self.assertEqual(login.check(old, current, True), "ok")
+        self.assertEqual(login.check(old, old, True), "offline")
+
+    def test_no_password_and_unavailable_cloud(self):
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_file(str(HERE / "app.py"), default_timeout=30)
+        app.secrets["app_password"] = ""
+        with (
+            patch.dict(os.environ, {"MAVI_VAULT_PASSWORD": ""}),
+            patch.object(db, "query", side_effect=AssertionError("Read despite lock")),
+        ):
+            app.run()
+            self.assertTrue(app.error)
+            self.assertFalse(app.text_input or app.metric or app.exception)
+            app.session_state["vault_v2_authed"] = True
+            with patch.object(db, "_TURSO_ERROR", "offline"):
+                app.run()
+                self.assertTrue(app.error)
+                self.assertFalse(app.metric or app.exception)
+
+    def test_reconciliation_ui(self):
+        from streamlit.testing.v1 import AppTest
+        import vault_ui
+
+        with patch.object(vault_ui, "PROFILE", Path(db.DB_PATH + ".absent")):
+            app = AppTest.from_file(str(HERE / "app.py"), default_timeout=30)
+            app.session_state["vault_v2_authed"] = True
+            app.session_state["vault_page"] = vault_ui.PAGES[1]
+            app.run()
+            next(w for w in app.selectbox if w.label == "Lifecycle").select("Archived")
+            app.checkbox[0].check()
+            next(b for b in app.button if b.label == "Record reconciliation").click().run()
+            self.assertFalse(app.error or app.exception)
+            self.assertFalse(db.get_holdings())
+            self.assertEqual(len(db.get_transactions()), 1)
+
+    def test_gate_and_pages(self):
+        import vault_ui
+        from streamlit.testing.v1 import AppTest
+
+        with patch.object(vault_ui, "PROFILE", Path(db.DB_PATH + ".absent")):
+            app = AppTest.from_file(str(HERE / "app.py"), default_timeout=30)
+            app.secrets["app_password"] = os.urandom(24).hex()
+            with patch.object(db, "query", side_effect=AssertionError("Pre-login read")):
+                app.run()
+                self.assertFalse(app.exception or app.metric)
+                app.text_input[0].set_value("invalid")
+                app.button[0].click().run()
+                self.assertTrue(app.error)
+                self.assertFalse(app.metric or app.exception)
+            app.text_input[0].set_value(app.secrets["app_password"])
+            app.button[0].click().run()
+            self.assertTrue(app.metric)
+            for page in vault_ui.PAGES:
+                app.selectbox(key="vault_page").select(page).run()
+                self.assertFalse(app.error or app.exception, page)
+            app.selectbox(key="vault_page").select(vault_ui.PAGES[11]).run()
+            app.text_input[0].set_value("Test").run()
+            next(b for b in app.button if b.label == "Save named scenario").click().run()
+            self.assertIn(("scenario", "Test"), rec.latest(rec.snapshot()[3]))
+            app.selectbox(key="vault_page").select(vault_ui.PAGES[2]).run()
+            next(n for n in app.number_input if "Partner A" in n.label).set_value(800.0).run()
+            self.assertEqual(app.session_state["family_plan"]["salary_a"], 800)
+            app.selectbox(key="vault_page").select(vault_ui.PAGES[11]).run()
+            next(b for b in app.button if b.label == "Load selected plan").click().run()
+            self.assertEqual(app.session_state["family_plan"]["salary_a"], 0)
+            next(b for b in app.button if b.label == "Lock Vault").click().run()
+            self.assertFalse(app.metric or app.exception)
+
+
+if __name__ == "__main__":
+    unittest.main()

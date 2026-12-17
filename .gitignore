@@ -7,3 +7,7 @@ __pycache__/
 .DS_Store
 .claude/
 exam_data/_fallback/
+.streamlit/vault-plan.json
+*.sqlite*
+*.db*
+*.private.json

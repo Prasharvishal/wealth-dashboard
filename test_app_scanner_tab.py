@@ -26,6 +26,7 @@ if os.path.exists(DB_FILE):
 
 sys.path.insert(0, TEST_DIR)
 import db  # noqa: E402
+db._BACKEND = "sqlite"  # st.secrets can also contain live credentials
 db.DB_PATH = DB_FILE  # redirect the local-sqlite path to a throwaway file
 
 from streamlit.testing.v1 import AppTest  # noqa: E402
@@ -33,7 +34,8 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 
 def _new_apptest():
     at = AppTest.from_file(os.path.join(TEST_DIR, "app.py"), default_timeout=60)
-    at.session_state["authed"] = True
+    at.session_state["vault_v2_authed"] = True
+    at.session_state["app_mode"] = "Classic tools"
     at.session_state["user"] = "Partner A (30)"
     return at
 
