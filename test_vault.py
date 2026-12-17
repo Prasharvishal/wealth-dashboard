@@ -113,6 +113,85 @@ class Model(unittest.TestCase):
         self.assertEqual(r[2]["salary_surplus"], 99)
         self.assertAlmostEqual(r[13]["salary_surplus"], 110)
 
+    def test_separate_household_cashflow_and_investments(self):
+        import vault_ui
+
+        p = dict(
+            self.p,
+            salary_a=170.0,
+            salary_b=160.0,
+            emi=99.0,
+            household=40.0,
+            chit=15.0,
+            personal=180.0,
+            personal_payment=30.0,
+            personal_months=6,
+            investment_target=111.0,
+            investment_target_end="2029-12",
+            reserve=150.0,
+        )
+        p["ends"]["chit"] = "2027-06"
+        p["member_budget"] = dict(
+            transfer=50.0,
+            second_chit=10.0,
+            mf_sip=10.0,
+            gold_sip=5.0,
+            earmarked=45.0,
+            earmarked_start="2027-07",
+            gold_rate=0.0,
+            mf_opening_ids=[1],
+        )
+        opening = {"Other": 100.0, "fund_sources": {1: dict(value=70.0, included=True)}}
+        rows = e.project(p, opening)
+        jan, jul = rows[0], rows[6]
+        self.assertEqual(jan["salary"], 330.0)
+        self.assertEqual(jan["net_side"], 0.0)
+        self.assertEqual(jan["input_chit"], 25.0)
+        self.assertEqual(jan["personal"], 30.0)
+        self.assertEqual(jan["partner_a_before_investment"], 121.0)
+        self.assertEqual(jan["partner_b_before_earmarked"], 0.0)
+        self.assertEqual(jan["new_investments"], 111.0)
+        self.assertEqual(jan["cash_retained"], 10.0)
+        self.assertEqual(jan["opening"], -80.0)
+        self.assertEqual(jan["additional_mf"], 80.0)
+        self.assertEqual(jan["additional_gold"], 5.0)
+        self.assertEqual(jan["other"], 30.0)
+        self.assertEqual(jul["personal"], 0.0)
+        self.assertEqual(jul["input_chit"], 10.0)
+        self.assertEqual(jul["partner_b_before_earmarked"], 45.0)
+        self.assertEqual(jul["earmarked_contribution"], 45.0)
+        self.assertEqual(jul["new_investments"], 111.0)
+        self.assertEqual(jul["cash_retained"], 10.0)
+        self.assertEqual(jul["commitment_left"], 0.0)
+        self.assertEqual(jul["direct_reserve_contribution"] + jul["travel_contribution"], 45.0)
+        self.assertEqual(vault_ui.annual(rows)[0]["earmarked_contribution"], 270.0)
+
+    def test_personal_payment_pending_balance(self):
+        p = dict(self.p, personal=200.0, personal_months=6, personal_payment=30.0)
+        self.assertEqual(e.personal_payments(p), [30.0] * 6)
+        rows = e.project(p)
+        self.assertEqual(rows[5]["commitment_left"], 20.0)
+        self.assertEqual(rows[-1]["commitment_left"], 20.0)
+        p["personal_clear_final"] = True
+        self.assertEqual(e.personal_payments(p), [30.0] * 5 + [50.0])
+        self.assertEqual(e.project(p)[5]["commitment_left"], 0.0)
+
+    def test_single_fixed_rollover(self):
+        p = dict(
+            self.p,
+            fixed=100.0,
+            maturity="2027-01",
+            proceeds=120.0,
+            renewal=10.0,
+            renewal_limit=1,
+            cycle=1,
+        )
+        rows = e.project(p)
+        self.assertAlmostEqual(rows[0]["fixed"], 120.0)
+        self.assertAlmostEqual(rows[12]["fixed"], 132.0)
+        self.assertAlmostEqual(rows[-1]["fixed"], 132.0)
+        self.assertAlmostEqual(sum(r["maturity"] for r in rows), 252.0)
+
     def test_new_investment_target_excludes_sip_and_chit(self):
         import vault_ui
 

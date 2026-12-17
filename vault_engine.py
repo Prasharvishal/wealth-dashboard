@@ -39,6 +39,23 @@ def instalments(amount, count):
     return [each / 100] * (count - 1) + [last / 100]
 
 
+def personal_payments(plan):
+    """Optional fixed instalment, with any unpaid balance carried forward."""
+    regular = plan.get("personal_payment")
+    if regular is None:
+        return instalments(plan["personal"], plan["personal_months"])
+    remaining = plan["personal"]
+    payments = []
+    for i in range(plan["personal_months"]):
+        last = i == plan["personal_months"] - 1
+        payment = min(remaining, regular)
+        if last and plan.get("personal_clear_final"):
+            payment = remaining
+        payments.append(round(payment, 2))
+        remaining = round(remaining - payments[-1], 2)
+    return payments
+
+
 def payment(balance, rate, months):
     if months < 1 or rate < 0 or balance < 0:
         raise ValueError("Invalid principal, rate or term.")
@@ -262,8 +279,34 @@ def validate(p):
         raise ValueError("Enter the commitment remaining at the start of the plan.")
     if not 1 <= p["personal_months"] <= 360 or not 0 < p["withdrawal"] <= 100:
         raise ValueError("Check instalment count and withdrawal rate.")
+    regular = p.get("personal_payment")
+    if regular is not None and (not isfinite(regular) or regular < 0):
+        raise ValueError("Check personal loan instalment amount.")
+    renewal_limit = p.get("renewal_limit")
+    if renewal_limit is not None and (
+        type(renewal_limit) is not int or not 0 <= renewal_limit <= 30
+    ):
+        raise ValueError("Check the number of reinvestment cycles.")
     if p["renewal"] is not None:
         monthly(p["renewal"])
+    member = p.get("member_budget")
+    if member:
+        for k in ("transfer", "second_chit", "mf_sip", "gold_sip", "earmarked"):
+            if not isfinite(member[k]) or member[k] < 0:
+                raise ValueError("Review the monthly household allocations.")
+        monthly(member["gold_rate"])
+        ids = member.get("mf_opening_ids", [])
+        if (
+            not isinstance(ids, list)
+            or any(type(i) is not int or i < 1 for i in ids)
+            or len(set(ids)) != len(ids)
+        ):
+            raise ValueError("Check the opening fund links.")
+        for k in ("second_chit", "mf_sip", "gold_sip", "earmarked"):
+            start = member.get(k + "_start") or p["start"]
+            end = member.get(k + "_end")
+            if end and month(end) < month(start):
+                raise ValueError("A separate monthly allocation ends before it starts.")
     for loan in p["loans"]:
         if loan["include"] and (loan["balance"] <= 0 or loan["emi"] <= 0):
             raise ValueError("Complete the included loan balance and EMI.")
@@ -379,6 +422,15 @@ def budget(p, m):
         result[k] = p["overrides"].get(d, {}).get(k, value)
     if 0 <= m - month(p["shock_date"]) < p["unemployment"] and p["lost"]:
         result[p["lost"]] = 0.0
+    member = p.get("member_budget") or {}
+    for k in ("second_chit", "mf_sip", "gold_sip", "earmarked"):
+        start = member.get(k + "_start") or p["start"]
+        end = member.get(k + "_end")
+        result[k] = (
+            member.get(k, 0.0) if m >= month(start) and (not end or m <= month(end)) else 0.0
+        )
+    result["first_chit"] = result["chit"]
+    result["chit"] += result["second_chit"]
     return result
 
 
@@ -458,9 +510,16 @@ def advance_fixed(schedule, p, m):
             matured += value
             asset["basis"] = value
             asset["due"] = None
-            if not asset["pledged"] and p["renewal"] is not None:
+            limit = p.get("renewal_limit")
+            count = asset.get("renewals", 0)
+            if (
+                not asset["pledged"]
+                and p["renewal"] is not None
+                and (limit is None or count < limit)
+            ):
                 asset["rate"] = p["renewal"]
                 asset["due"] = m + 12 * p["cycle"]
+                asset["renewals"] = count + 1
         asset["value"] = value
         gain += value - before
     return sum(x["value"] for x in schedule), matured, tax, gain
@@ -553,7 +612,8 @@ def project(p, opening=None):
     investment_target = p.get("investment_target")
     target_end = month(p["investment_target_end"]) if p.get("investment_target_end") else None
     target = month(p["purchase"]) + p["delay"]
-    pay = instalments(p["personal"], p["personal_months"])
+    pay = personal_payments(p)
+    member = p.get("member_budget") or {}
     owed = p["personal"]
     schedules = loan_table(p) if p["detailed"] else []
     bank_debt = sum(loan["balance"] for loan in p["loans"] if loan["include"]) if schedules else 0.0
@@ -566,9 +626,21 @@ def project(p, opening=None):
     fixed = sum(asset["value"] for asset in deposits)
     mid = p["mid"] if p["reported"] else o.get("Mid-Cap", 0.0)
     reserve, cash, other = (o.get(k, 0.0) for k in ("Emergency", "Cash", "Other"))
+    linked_funds = o.get("fund_sources", {})
+    mf_balance = sum(
+        linked_funds[ref]["value"]
+        for ref in member.get("mf_opening_ids", [])
+        if ref in linked_funds and linked_funds[ref]["included"]
+    )
+    if mf_balance > other + 1e-6:
+        raise ValueError("Opening fund values exceed reconciled other assets.")
+    other -= mf_balance
+    gold_balance = travel_balance = 0.0
     balances = dict.fromkeys(A + B, 0.0)
     balances[A[-1]] = o.get("Home", 0.0)
     rates = {k: monthly(p["mix"][k]["rate"]) for k in balances}
+    mf_rate = monthly(sum(p["mix"][k]["rate"] * p["mix"][k]["weight"] / 100 for k in B))
+    gold_rate = monthly(member.get("gold_rate", 0.0))
     house = mortgage(p)
     costs = sum(p[k] for k in ("registration", "stamp", "interiors", "other"))
     booked = prop = loan = arrears = opportunity = refund_due = 0.0
@@ -594,6 +666,9 @@ def project(p, opening=None):
             + cash
             + reserve
             + other
+            + mf_balance
+            + gold_balance
+            + travel_balance
             + receivable
             + mid
             + fixed
@@ -622,7 +697,8 @@ def project(p, opening=None):
         f = budget(p, m)
         investing = month(p["invest_start"]) <= m <= month(p["invest_end"])
         if not investing:
-            f["sip"] = 0.0
+            for k in ("sip", "mf_sip", "gold_sip", "earmarked"):
+                f[k] = 0.0
         salary = sum(f[k] for k in ("salary_a", "salary_b", "bonus", "overtime"))
         setup = p["setup"] if m == month(p["starts"]["side"]) else 0.0
         business = f["side"] - f["operations"] - setup
@@ -644,7 +720,9 @@ def project(p, opening=None):
             bank_debt = sum(r["balance"] for r in lines)
         shock = m == month(p["shock_date"])
         surprise = p["shock_cost"] if shock else 0.0
-        out = sum(f[k] for k in ("expenses", "household", "chit", "charges", "sip"))
+        out = sum(
+            f[k] for k in ("expenses", "household", "chit", "charges", "sip", "mf_sip", "gold_sip")
+        )
         out += surprise + debt_cost + personal
         # Property events happen before this month's salary is received.
         early = closing = pre_emi = home_emi = home_interest = refund = loss = 0.0
@@ -691,18 +769,38 @@ def project(p, opening=None):
         out += home_emi + pre_emi
         surplus = salary - out
         free = surplus + side + payout
+        # The transfer is internal. Assign the reported bills to each account.
+        transfer = member.get("transfer", 0.0)
+        partner_b_cash = (
+            f["salary_b"]
+            - transfer
+            - f["household"]
+            - f["chit"]
+            - f["mf_sip"]
+            - f["gold_sip"]
+            - personal
+        )
+        partner_a_cash = free - partner_b_cash
         shortfall = max(0.0, -free)
         draw = min(reserve, shortfall)
         reserve -= draw
         missing = shortfall - draw
         use_cash = min(cash, missing)
         cash -= use_cash
-        missing = spend(missing - use_cash)
+        travel_draw = min(travel_balance, missing - use_cash)
+        travel_balance -= travel_draw
+        missing = spend(missing - use_cash - travel_draw)
         arrears += missing
         invest = max(0.0, free)
         cover = min(arrears, invest)
         arrears -= cover
         invest -= cover
+        # The second account funds its earmarked liquid savings first, subject to
+        # both that account's surplus and the remaining pooled household cash.
+        earmarked = min(invest, f["earmarked"], max(0.0, partner_b_cash))
+        invest -= earmarked
+        direct_reserve = min(earmarked, max(0.0, p["reserve"] - reserve))
+        travel_contribution = earmarked - direct_reserve
         # Allocate new contributions after expenses, SIP, debt and any arrears.
         # The remaining surplus is liquid unallocated cash.
         # Positive net side income increases the fixed salary investment target.
@@ -713,6 +811,8 @@ def project(p, opening=None):
             if not investing:
                 effective_target = 0.0
         allowed = invest if effective_target is None else min(invest, effective_target)
+        if member and effective_target is not None:
+            allowed = min(allowed, max(0.0, partner_a_cash))
         if not investing:
             allowed = 0.0
         cash_retained = invest - allowed
@@ -721,7 +821,7 @@ def project(p, opening=None):
         side_alloc = min(invest, max(0.0, side))
         a = (invest - side_alloc) * p["share"] / 100 + side_alloc * p["side_share"] / 100
         b = invest - a
-        top_up = min(a, max(0.0, p["reserve"] - reserve))
+        top_up = min(a, max(0.0, p["reserve"] - reserve - direct_reserve))
         contrib = {k: (a - top_up if k in A else b) * p["mix"][k]["weight"] / 100 for k in balances}
         gains = taxes = 0.0
         beginning = p["timing"] == "Beginning"
@@ -737,7 +837,12 @@ def project(p, opening=None):
 
         for k in balances:
             balances[k] = grow(balances[k], contrib[k], rates[k], p["mix"][k]["tax"], k in EQUITY)
-        reserve = grow(reserve, top_up, rates[A[-1]], p["mix"][A[-1]]["tax"])
+        reserve = grow(reserve, top_up + direct_reserve, rates[A[-1]], p["mix"][A[-1]]["tax"])
+        travel_balance = grow(
+            travel_balance, travel_contribution, rates[A[2]], p["mix"][A[2]]["tax"]
+        )
+        mf_balance = grow(mf_balance, f["mf_sip"], mf_rate, p["tax"], True)
+        gold_balance = grow(gold_balance, f["gold_sip"], gold_rate, 0.0)
         mid = grow(mid, f["sip"], monthly(p["mid_rate"]), p["tax"], True)
         fixed, matured, fixed_tax, fixed_gain = advance_fixed(deposits, p, m)
         taxes += fixed_tax
@@ -781,9 +886,27 @@ def project(p, opening=None):
                 investment_target=effective_target,
                 new_investments=invest,
                 cash_retained=cash_retained,
+                transfer=transfer,
+                partner_a_before_investment=partner_a_cash,
+                partner_b_before_earmarked=partner_b_cash,
+                partner_a_after_investment=partner_a_cash - invest if member else None,
+                partner_b_after_earmarked=partner_b_cash - earmarked if member else None,
+                earmarked_contribution=earmarked,
+                travel_contribution=travel_contribution,
+                direct_reserve_contribution=direct_reserve,
+                travel=travel_balance,
+                travel_draw=travel_draw,
+                additional_mf=mf_balance,
+                additional_gold=gold_balance,
                 contribution_a=a,
                 contribution_b=b,
-                contributions=a + b + f["sip"] + pf["epf_contribution"],
+                contributions=a
+                + b
+                + f["sip"]
+                + f["mf_sip"]
+                + f["gold_sip"]
+                + earmarked
+                + pf["epf_contribution"],
                 gains=gains + pf["epf_interest"],
                 **{k: v for k, v in pf.items() if k != "month"},
                 investment_tax=taxes,
@@ -798,7 +921,7 @@ def project(p, opening=None):
                 maturity=matured,
                 cash=cash,
                 other=other,
-                liquid=cash + reserve + accessible,
+                liquid=cash + reserve + accessible + travel_balance,
                 restricted=fixed
                 + pf_balance
                 + home

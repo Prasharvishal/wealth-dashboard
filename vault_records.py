@@ -263,6 +263,14 @@ def projection_inputs(records):
         for r in records
         if r["kind"] == "holding" and r.get("category") == "epf"
     }
+    result["fund_sources"] = {
+        r["id"]: dict(
+            value=r["value"],
+            included=r["life"] == "Active" and r["role"] == "Other" and r["status"] == "Verified",
+        )
+        for r in records
+        if r["kind"] == "holding" and r.get("category") in ("mf", "mutual_fund")
+    }
     result["fixed_sources"] = {
         r["id"]: dict(
             value=r["value"],

@@ -659,11 +659,51 @@ def salary(p):
             overtime="Overtime",
             household=second + " · household cash",
             expenses="Other expenses",
-            chit="Chit contribution",
+            chit="First chit contribution" if p.get("member_budget") else "Chit contribution",
             sip="Mid-Cap SIP",
             charges="Other charges",
         ),
     )
+    if p.get("member_budget"):
+        member = p["member_budget"]
+        st.markdown("#### Household accounts and additional investments")
+        st.caption(
+            "Internal transfers change individual cash balances but do not change combined take-home pay."
+        )
+        grid(
+            member,
+            dict(
+                transfer=f"{second} → {first} monthly transfer",
+                second_chit="Second chit contribution",
+                mf_sip=f"{second} monthly fund SIP",
+                gold_sip="Separate monthly gold investment",
+                earmarked="Emergency / travel monthly target",
+            ),
+            2,
+            prefix="member_",
+        )
+        number(
+            member,
+            "gold_rate",
+            "Separate gold annual return assumption (%)",
+            -99.0,
+            100.0,
+            0.25,
+            prefix="member_",
+        )
+        with st.expander("Additional commitment dates"):
+            for field, label in (
+                ("second_chit", "Second chit"),
+                ("mf_sip", "Fund SIP"),
+                ("gold_sip", "Gold investment"),
+                ("earmarked", "Emergency / travel"),
+            ):
+                cols = st.columns(2)
+                when(member, field + "_start", label + " from", cols[0], "member_", optional=True)
+                when(member, field + "_end", label + " through", cols[1], "member_", optional=True)
+        st.caption(
+            "The first chit follows its own end date in the main commitments section. Linked existing mutual funds and additional fund SIPs use the diversified-weighted return assumption. Emergency / travel savings first fill the emergency goal, then the remainder accumulates in the travel fund."
+        )
     target_col, end_col = st.columns(2)
     p["investment_target"] = target_col.number_input(
         "Monthly new investment target (₹)",
@@ -840,10 +880,29 @@ def debt(p, records):
     st.caption(
         "The target is conditional. Switch it off to continue payments. The last personal instalment absorbs rounding. Released cash rejoins the selected split."
     )
+    p["personal_payment"] = st.number_input(
+        "Fixed monthly personal repayment (₹) · blank uses equal instalments",
+        min_value=0.0,
+        value=p.get("personal_payment"),
+        step=1000.0,
+        key=key("personal_payment"),
+    )
+    if p["personal_payment"] is not None:
+        p["personal_clear_final"] = st.checkbox(
+            "Pay the remaining balance in the final instalment",
+            value=p.get("personal_clear_final", False),
+            key=key("personal_clear_final"),
+        )
+    payments = e.personal_payments(p)
+    remainder = max(0.0, p["personal"] - sum(payments))
+    if remainder:
+        st.warning(
+            f"Unscheduled personal loan balance {rupees(remainder)} stays outstanding after the planned instalments."
+        )
     frame(
         [
             {"Month": e.label(e.month(p["personal_start"]) + i), "INR": v}
-            for i, v in enumerate(e.instalments(p["personal"], p["personal_months"]))
+            for i, v in enumerate(payments)
         ]
     )
     st.markdown("#### Individual loans")
@@ -1126,14 +1185,16 @@ def certificate_view(p, records):
     st.caption(
         "Estimates use the month on file. Confirm dates and expected amounts in Current Assets. Balances stay flat before maturity. Unpledged proceeds stay restricted with no further growth unless you enter a renewal rate."
     )
+    return rows
 
 
 def fixed(p, records):
     st.caption(
         "Restricted · proceeds stay separate from emergency and home cash. Original costs and manual marks below are ledger data. Confirm each product, loan lien, tax, rate and compounding in Current Assets."
     )
+    certificates = []
     if "fixed_ids" in p:
-        certificate_view(p, records)
+        certificates = certificate_view(p, records) or []
     else:
         rows = []
         for r in records:
@@ -1174,6 +1235,13 @@ def fixed(p, records):
     p["cycle"] = st.number_input(
         "Reinvestment term (years)", 1, 30, int(p["cycle"]), key=key("cycle")
     )
+    p["renewal_limit"] = st.number_input(
+        "Reinvestment cycles · blank repeats",
+        min_value=0,
+        max_value=30,
+        value=p.get("renewal_limit"),
+        key=key("renewal_limit"),
+    )
     p["renewal"] = st.number_input(
         "Future effective rate (%) · blank holds value flat",
         min_value=-99.0,
@@ -1181,6 +1249,25 @@ def fixed(p, records):
         value=p["renewal"],
         key=key("renewal"),
     )
+    if certificates and p.get("renewal") is not None and p.get("renewal_limit") == 1:
+        multiplier = (1 + p["renewal"] / 100) ** p["cycle"]
+        gross = sum(r["Expected (₹)"] or 0 for r in certificates)
+        pledged_ids = {
+            r["id"] for r in records if r["kind"] == "holding" and r["meta"].get("pledged_to")
+        }
+        eligible = sum(
+            (r["Expected (₹)"] or 0) for r in certificates if r["Holding ID"] not in pledged_ids
+        )
+        st.markdown("#### One additional reinvestment")
+        metrics(
+            [
+                ("Eligible gross after rollover", eligible * multiplier + gross - eligible),
+                ("If all liens are released", gross * multiplier),
+            ]
+        )
+        st.caption(
+            f"Illustration after {p['cycle']} more years at {p['renewal']:g}% annually, before tax. Existing liens must be released before their proceeds can be reinvested."
+        )
     if not p["reported"] and "fixed_ids" not in p:
         st.warning(
             "This scenario uses verified fixed balances. Check the aggregate proceeds against the selected deposits."
@@ -1238,13 +1325,21 @@ def comparison(p, opening, revisions, records):
         selected = st.selectbox("Saved scenario", sorted(saved))
         if st.button("Load selected plan"):
             switch(saved[selected]["plan"])
-    if st.button("Reset draft from private starting values"):
-        household = saved.get("Household", {}).get("plan", {})
-        draft = new_plan(records, household.get("epf"))
-        for field in ("investment_target", "investment_target_end"):
-            if field in household:
-                draft[field] = household[field]
-        switch(draft)
+    household = saved.get("Household", {}).get("plan", {})
+    reset_label = (
+        "Reset draft to saved household plan"
+        if household.get("member_budget")
+        else "Reset draft from private starting values"
+    )
+    if st.button(reset_label):
+        if household.get("member_budget"):
+            switch(household)
+        else:
+            draft = new_plan(records, household.get("epf"))
+            for field in ("investment_target", "investment_target_end"):
+                if field in household:
+                    draft[field] = household[field]
+            switch(draft)
     st.download_button(
         "Download private plan",
         json.dumps(p, ensure_ascii=False, indent=2),
@@ -1314,6 +1409,13 @@ def annual(rows):
         "debt_fees",
         "personal",
         "input_sip",
+        "input_mf_sip",
+        "input_gold_sip",
+        "input_first_chit",
+        "input_second_chit",
+        "earmarked_contribution",
+        "travel_contribution",
+        "direct_reserve_contribution",
         "contribution_a",
         "contribution_b",
         "new_investments",
@@ -1342,6 +1444,9 @@ def annual(rows):
         "liquid",
         "restricted",
         "cash",
+        "travel",
+        "additional_mf",
+        "additional_gold",
         "epf",
         "epf_accrued",
         "home",
@@ -1479,6 +1584,8 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
             -r["input_household"],
             -r["input_chit"],
             -r["input_sip"],
+            -r["input_mf_sip"],
+            -r["input_gold_sip"],
             -r["input_expenses"]
             - r["input_charges"]
             - r["surprise"]
@@ -1497,12 +1604,14 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                         "Personal loan",
                         "Household",
                         "Chit",
-                        "SIP",
+                        "Mid-Cap SIP",
+                        "Fund SIP",
+                        "Gold investment",
                         "Other",
                         "Free",
                     ],
                     y=amounts,
-                    measure=["relative"] * 9 + ["total"],
+                    measure=["relative"] * 11 + ["total"],
                     increasing_marker_color=COLORS[0],
                     decreasing_marker_color=COLORS[3],
                     totals_marker_color=COLORS[1],
@@ -1527,6 +1636,36 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
             st.caption(
                 "The target includes positive net side income. SIP and chit are separate. New investments use available surplus up to the target, after covering any unfunded balance."
             )
+        if p.get("member_budget") and r["investment_target"] is not None:
+            first, second = p.get("members", ["Partner A", "Partner B"])
+            st.markdown("#### Account-by-account cash flow")
+            frame(
+                [
+                    {
+                        "Account": first,
+                        "Salary": r["input_salary_a"],
+                        "Transfer in/out": r["transfer"],
+                        "After scheduled bills": r["partner_a_before_investment"],
+                        "New allocation": r["new_investments"],
+                        "After allocation": r["partner_a_after_investment"],
+                    },
+                    {
+                        "Account": second,
+                        "Salary": r["input_salary_b"],
+                        "Transfer in/out": -r["transfer"],
+                        "After scheduled bills": r["partner_b_before_earmarked"],
+                        "New allocation": r["earmarked_contribution"],
+                        "After allocation": r["partner_b_after_earmarked"],
+                    },
+                ]
+            )
+            metrics(
+                [
+                    ("First chit", r["input_first_chit"]),
+                    ("Second chit", r["input_second_chit"]),
+                    ("Emergency / travel", r["earmarked_contribution"]),
+                ]
+            )
         frame(
             [
                 {
@@ -1542,6 +1681,11 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                         "new_investments",
                         "cash_retained",
                         "input_sip",
+                        "input_first_chit",
+                        "input_second_chit",
+                        "input_mf_sip",
+                        "input_gold_sip",
+                        "earmarked_contribution",
                         "epf_contribution",
                         "eps",
                         "contribution_a",
@@ -1562,6 +1706,9 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                 mid="Mid-Cap",
                 fixed="Fixed",
                 epf="EPF",
+                additional_mf="Fund portfolio",
+                additional_gold="Additional gold",
+                travel="Travel fund",
             ),
         )
         st.caption("Projected balances by instrument at the end of the selected horizon.")
@@ -1669,10 +1816,15 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
             (r["month"] for r in rows if r["reserve"] >= p["reserve"] - 0.005), "Outside horizon"
         )
         st.caption("First projected full funding · " + first)
+        if p.get("member_budget"):
+            metrics([("Emergency reserve", end["reserve"]), ("Travel balance", end["travel"])])
         lines(
             rows,
             dict(
-                reserve="Emergency", home_available="Home available", reserve_draw="Emergency draw"
+                reserve="Emergency",
+                travel="Travel",
+                home_available="Home available",
+                reserve_draw="Emergency draw",
             ),
         )
     elif page == 8:
@@ -1700,11 +1852,13 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
         frame(rows)
     elif page == 10:
         st.caption(
-            "Illustrative real FIRE assets include diversified wealth and Mid-Cap only. Home, reserves and locked wealth are excluded. No retirement withdrawals are executed."
+            "Illustrative real FIRE assets include diversified wealth, Mid-Cap and additional fund and gold investments. Home, reserves and locked wealth are excluded. No retirement withdrawals are executed."
         )
         target = p["fire_spend"] * 1200 / p["withdrawal"]
         for i, r in enumerate(rows):
-            r["fire"] = (r["diversified"] + r["mid"]) / (1 + p["inflation"] / 100) ** ((i + 1) / 12)
+            r["fire"] = (
+                r["diversified"] + r["mid"] + r["additional_mf"] + r["additional_gold"]
+            ) / (1 + p["inflation"] / 100) ** ((i + 1) / 12)
         metrics(
             [
                 ("Target today", target),
