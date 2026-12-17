@@ -165,6 +165,14 @@ class Model(unittest.TestCase):
         self.assertEqual(jul["commitment_left"], 0.0)
         self.assertEqual(jul["direct_reserve_contribution"] + jul["travel_contribution"], 45.0)
         self.assertEqual(vault_ui.annual(rows)[0]["earmarked_contribution"], 270.0)
+        p["member_budget"]["mf_sip_breakdown"] = [
+            {"holding_id": 1, "label": "Fund A", "monthly": 5.0},
+            {"holding_id": 2, "label": "Fund B", "monthly": 5.0},
+        ]
+        self.assertEqual(e.project(p, opening), rows)
+        p["member_budget"]["mf_sip_breakdown"][1]["monthly"] = 6.0
+        with self.assertRaises(ValueError):
+            e.project(p, opening)
 
     def test_personal_payment_pending_balance(self):
         p = dict(self.p, personal=200.0, personal_months=6, personal_payment=30.0)

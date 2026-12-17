@@ -670,18 +670,28 @@ def salary(p):
         st.caption(
             "Internal transfers change individual cash balances but do not change combined take-home pay."
         )
-        grid(
-            member,
-            dict(
-                transfer=f"{second} → {first} monthly transfer",
-                second_chit="Second chit contribution",
-                mf_sip=f"{second} monthly fund SIP",
-                gold_sip="Separate monthly gold investment",
-                earmarked="Emergency / travel monthly target",
-            ),
-            2,
-            prefix="member_",
+        fields = dict(
+            transfer=f"{second} → {first} monthly transfer",
+            second_chit="Second chit contribution",
+            gold_sip="Separate monthly gold investment",
+            earmarked="Emergency / travel monthly target",
         )
+        split = member.get("mf_sip_breakdown", [])
+        if not split:
+            fields["mf_sip"] = f"{second} monthly fund SIP"
+        grid(member, fields, 2, prefix="member_")
+        if split:
+            cols = st.columns(2)
+            for i, item in enumerate(split):
+                number(
+                    item,
+                    "monthly",
+                    item["label"] + " planned SIP (₹)",
+                    container=cols[i % 2],
+                    prefix=f"member_fund_{item['holding_id']}_",
+                )
+            member["mf_sip"] = sum(item["monthly"] for item in split)
+            st.caption(f"Combined provisional fund SIP {rupees(member['mf_sip'])} per month.")
         number(
             member,
             "gold_rate",
@@ -2339,6 +2349,23 @@ def render():
                 )
     if page == 4:
         broker_view(records)
+        member = p.get("member_budget") or {}
+        split = member.get("mf_sip_breakdown", [])
+        if split:
+            st.markdown("#### Planned mutual fund contributions")
+            st.caption(
+                "Provisional monthly amounts from the household plan. Confirm against the actual fund mandates in a future reconciliation."
+            )
+            frame(
+                [
+                    {
+                        "Fund": item["label"],
+                        "Monthly SIP (₹)": item["monthly"],
+                        "Through": member.get("mf_sip_end") or "Open",
+                    }
+                    for item in split
+                ]
+            )
     if page in (0, 1, 4):
         verified_count = sum(r["life"] == "Active" and r["status"] == "Verified" for r in records)
         accessible = sum(verified.get(k, 0.0) for k in ("Cash", "Emergency", "Home"))

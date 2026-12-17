@@ -294,6 +294,19 @@ def validate(p):
         for k in ("transfer", "second_chit", "mf_sip", "gold_sip", "earmarked"):
             if not isfinite(member[k]) or member[k] < 0:
                 raise ValueError("Review the monthly household allocations.")
+        split = member.get("mf_sip_breakdown", [])
+        if split:
+            ids = [item["holding_id"] for item in split]
+            if (
+                len(ids) != len(set(ids))
+                or any(not isfinite(item["monthly"]) or item["monthly"] < 0 for item in split)
+                or not isclose(
+                    sum(item["monthly"] for item in split), member["mf_sip"], abs_tol=0.005
+                )
+            ):
+                raise ValueError(
+                    "The individual fund SIP amounts must match the combined commitment."
+                )
         monthly(member["gold_rate"])
         ids = member.get("mf_opening_ids", [])
         if (
