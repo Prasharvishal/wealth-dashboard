@@ -225,6 +225,41 @@ class Model(unittest.TestCase):
         self.assertEqual(rows[13]["eps"], 0)
         self.assertEqual(rows[-1]["epf"], 6730)
 
+    def test_epf_reference_and_conservative_scenarios(self):
+        import vault_ui
+
+        p, opening = self.retirement()
+        p["epf"]["rate"] = e.EPF_REFERENCE_RATE
+        scenarios = e.scenarios(p)
+        self.assertEqual(scenarios["Conservative"]["epf"]["rate"], 7.5)
+        for name in ("Base", "Optimistic", "Market crash"):
+            self.assertEqual(scenarios[name]["epf"]["rate"], 8.25)
+        base = e.project(scenarios["Base"], opening)
+        conservative = e.project(scenarios["Conservative"], opening)
+        self.assertEqual(p["epf"]["rate"], 8.25)
+        self.assertGreater(base[-1]["epf"], conservative[-1]["epf"])
+        self.assertEqual([r["liquid"] for r in base], [r["liquid"] for r in conservative])
+        self.assertEqual(
+            [r["epf_contribution"] for r in base], [r["epf_contribution"] for r in conservative]
+        )
+        self.assertEqual([r["eps"] for r in base], [r["eps"] for r in conservative])
+        summary = vault_ui.summary("Conservative", scenarios["Conservative"], opening)
+        self.assertEqual(summary["EPF rate (%)"], 7.5)
+        self.assertEqual(summary["End EPF"], conservative[-1]["epf"])
+
+    def test_classic_pf_scenarios(self):
+        from fi_engine import FIInputs, project, run_scenarios
+
+        p = FIInputs(pf_current=10000.0, pf_monthly=200.0)
+        self.assertEqual(p.pf_return_pct, 8.25)
+        r = run_scenarios(p)
+        self.assertEqual(
+            r[8.0].rows[-1].pf_nominal,
+            project(FIInputs(**{**p.__dict__, "pf_return_pct": 7.5})).rows[-1].pf_nominal,
+        )
+        self.assertGreater(r[10.0].rows[-1].pf_nominal, r[8.0].rows[-1].pf_nominal)
+        self.assertEqual(r[10.0].rows[-1].pf_nominal, r[12.0].rows[-1].pf_nominal)
+
     def test_epf_link_safety(self):
         p, o = self.retirement()
         for invalid in (

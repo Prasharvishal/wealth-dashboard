@@ -185,12 +185,14 @@ def switch(p):
     st.rerun()
 
 
-def new_plan(records):
+def new_plan(records, saved_epf=None):
     p = e.defaults()
     if PROFILE.is_file():
         p.update(json.loads(PROFILE.read_text()))
     else:
         p["reported"] = False
+    if saved_epf:
+        p["epf"] = deepcopy(saved_epf)
     linked = [
         item["id"]
         for item in records
@@ -1183,6 +1185,8 @@ def summary(name, p, opening):
         "Worst month": min(r["free"] for r in rows),
         "Peak unfunded": max(r["unfunded"] for r in rows),
         "End net*": rows[-1]["net"],
+        "EPF rate (%)": p.get("epf", {}).get("rate"),
+        "End EPF": rows[-1]["epf"],
         "Funding": (
             "Cancelled"
             if t["cancelled"]
@@ -1212,7 +1216,7 @@ def comparison(p, opening, revisions, records):
         if st.button("Load selected plan"):
             switch(saved[selected]["plan"])
     if st.button("Reset draft from private starting values"):
-        switch(new_plan(records))
+        switch(new_plan(records, saved.get("Household", {}).get("plan", {}).get("epf")))
     st.download_button(
         "Download private plan",
         json.dumps(p, ensure_ascii=False, indent=2),
@@ -1235,7 +1239,7 @@ def comparison(p, opening, revisions, records):
             switch(q)
     st.markdown("#### Return scenarios")
     st.caption(
-        "Conservative and optimistic shift A, B and Mid-Cap rates by three percentage points. Crash applies a one-time equity loss. No outcome is guaranteed."
+        "Conservative and optimistic shift A, B and Mid-Cap rates by three percentage points. Conservative uses 7.5% EPF. Base, optimistic and crash use the draft EPF rate. Crash applies a one-time equity loss."
     )
     cases = e.scenarios(p)
     cases.update({"Saved · " + n: v["plan"] for n, v in saved.items()})
@@ -1816,7 +1820,10 @@ def passbook_update(accounts):
 def retirement_model(p, opening):
     cfg = p["epf"]
     years = list(range(1, 31))
-    rates = sorted({max(0, min(30, cfg["rate"] + delta * 0.5)) for delta in range(-6, 7)})
+    rates = sorted(
+        {max(0, min(30, cfg["rate"] + delta * 0.5)) for delta in range(-6, 7)}
+        | {e.EPF_REFERENCE_RATE, e.EPF_CONSERVATIVE_RATE}
+    )
     z = []
     for rate in rates:
         variant = {**p, "epf": {**cfg, "rate": rate}}
@@ -1955,6 +1962,11 @@ def retirement(p, records, opening):
     a, b = st.columns(2)
     number(cfg, "rate", "Annual interest assumption (%)", 0.0, 30.0, 0.25, a, "pf_")
     number(cfg, "step", "Yearly increase in deposits (%)", 0.0, 30.0, 0.5, b, "pf_")
+    st.caption(
+        f"Reference {e.EPF_REFERENCE_RATE:g}% (approved FY 2025–26 rate) · "
+        f"Conservative {e.EPF_CONSERVATIVE_RATE:g}%. Future rates remain assumptions. "
+        "[Government confirmation](https://www.pib.gov.in/PressReleasePage.aspx?PRID=2311968)"
+    )
     with st.expander("Pension and contribution dates"):
         number(
             cfg, "pension", f"{names[1]} · separate monthly EPS (₹)", 0.0, None, 100.0, prefix="pf_"
@@ -1988,6 +2000,7 @@ def retirement(p, records, opening):
         row["credited"] = interest
     end = path[-1]
     total = end["epf"]
+    conservative = e.epf_path(e.scenarios(p)["Conservative"], opening, len(path))[-1]["epf"]
     design.tiles(
         [
             (f"EPF · {end['month']}", money(total), rupees(total), None),
@@ -2004,6 +2017,9 @@ def retirement(p, records, opening):
                 interest / total if total else 0,
             ),
         ]
+    )
+    st.caption(
+        f"At the same horizon, EPF in the conservative {e.EPF_CONSERVATIVE_RATE:g}% scenario is {rupees(conservative)}."
     )
     st.caption(
         "Interest accrues on each monthly opening balance and compounds at the March year-end. The estimate starts in January 2027. It omits earlier unposted interest, EPS, withdrawals and tax. Future rates can change."

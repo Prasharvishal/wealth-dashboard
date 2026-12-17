@@ -6,6 +6,10 @@ from decimal import Decimal, ROUND_HALF_UP
 from math import isclose, isfinite
 
 
+EPF_REFERENCE_RATE = 8.25  # Latest approved rate for FY 2025–26.
+EPF_CONSERVATIVE_RATE = 7.5
+
+
 def month(s):
     if not isinstance(s, str) or len(s) != 7:
         raise ValueError("Use YYYY-MM for every schedule month.")
@@ -821,6 +825,8 @@ def scenarios(p):
         for k in A + B:
             q["mix"][k]["rate"] = max(-99.0, q["mix"][k]["rate"] + delta)
         q["mid_rate"] = max(-99.0, q["mid_rate"] + delta)
+        if name == "Conservative" and q.get("epf"):
+            q["epf"]["rate"] = EPF_CONSERVATIVE_RATE
         if name == "Market crash":
             q["shock"] = 35.0
         variants[name] = q

@@ -58,7 +58,7 @@ DEFAULT_SETTINGS = {
     "age_self": "30", "age_spouse": "28", "retirement_age": "50",
     "inflation_pct": "6.0", "swr_pct": "3.5",
     "monthly_contribution": "100000", "contribution_stepup_pct": "8.0",
-    "pf_monthly": "37500", "pf_stepup_pct": "5.0", "pf_return_pct": "7.5",
+    "pf_monthly": "37500", "pf_stepup_pct": "5.0", "pf_return_pct": "8.25",
     "nps_monthly": "10000", "nps_stepup_pct": "10.0", "nps_return_pct": "9.0",
     "current_corpus": "0", "pf_current": "0", "nps_current": "0",
     "expense_now_monthly": "60000", "expense_target_monthly": "90000",

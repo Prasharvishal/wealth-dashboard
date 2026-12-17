@@ -6,7 +6,7 @@ streams year-by-year to retirement age:
 
   1. Growth sleeve  — equities/crypto/gold etc. Compounds at the chosen
      scenario return (8 / 10 / 12 %). Monthly contributions step up annually.
-  2. PF (provident fund) — debt layer. Steps up 5 %/yr, compounds at 7.5 %.
+  2. PF (provident fund) — debt layer. Steps up 5 %/yr, compounds at 8.25 % (7.5 % in the conservative scenario).
   3. NPS — debt layer. Steps up 10 %/yr, compounds at 9 %.
 
 The FI target is NOT a constant. Annual expenses are PROJECTED forward: a base
@@ -25,6 +25,10 @@ No Monte Carlo — deterministic compounding only, by spec.
 from dataclasses import dataclass, field
 
 
+PF_REFERENCE_RATE = 8.25
+PF_CONSERVATIVE_RATE = 7.5
+
+
 @dataclass
 class FIInputs:
     # Ages
@@ -41,7 +45,7 @@ class FIInputs:
     pf_current: float = 0.0
     pf_monthly: float = 37_500.0
     pf_stepup_pct: float = 5.0
-    pf_return_pct: float = 7.5
+    pf_return_pct: float = PF_REFERENCE_RATE
 
     # NPS — debt layer
     nps_current: float = 0.0
@@ -206,11 +210,12 @@ def project(inp: FIInputs) -> FIResult:
 def run_scenarios(inp: FIInputs, scenarios=(8.0, 10.0, 12.0)):
     """Run the projection across the three return scenarios.
 
-    Returns {return_pct: FIResult}. Only the growth-sleeve return varies;
-    PF/NPS returns are fixed per spec.
+    Returns {return_pct: FIResult}. The 8% growth case uses conservative
+    PF interest. The other cases use the configured PF rate. NPS is fixed.
     """
     out = {}
     for r in scenarios:
-        scen = FIInputs(**{**inp.__dict__, "return_pct": r})
+        pf_rate = PF_CONSERVATIVE_RATE if r == 8.0 else inp.pf_return_pct
+        scen = FIInputs(**{**inp.__dict__, "return_pct": r, "pf_return_pct": pf_rate})
         out[r] = project(scen)
     return out

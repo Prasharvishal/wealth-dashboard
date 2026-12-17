@@ -965,7 +965,7 @@ fi_inp = FIInputs(
     pf_current=(s_float("pf_current", 0) or _epf_from_holdings),
     pf_monthly=s_float("pf_monthly", 37500),
     pf_stepup_pct=s_float("pf_stepup_pct", 5.0),
-    pf_return_pct=s_float("pf_return_pct", 7.5),
+    pf_return_pct=s_float("pf_return_pct", fi_engine.PF_REFERENCE_RATE),
     nps_current=s_float("nps_current", 0),
     nps_monthly=s_float("nps_monthly", 10000),
     nps_stepup_pct=s_float("nps_stepup_pct", 10.0),
@@ -2393,7 +2393,12 @@ with tab3:
         nps_cur = d3.number_input("NPS current (₹)", 0.0, value=s_float("nps_current", 0), step=50000.0)
         d4, d5 = st.columns(2)
         nps_mo = d4.number_input("NPS monthly (₹)", 0.0, value=s_float("nps_monthly", 10000), step=1000.0)
-        st.caption("PF: step 5%/yr @ 7.5% · NPS: step 10%/yr @ 9% (locked per spec)")
+        st.caption(
+            f"PF: step {s_float('pf_stepup_pct', 5.0):g}%/yr · "
+            f"interest {s_float('pf_return_pct', fi_engine.PF_REFERENCE_RATE):g}% "
+            f"(conservative {fi_engine.PF_CONSERVATIVE_RATE:g}%) · "
+            f"NPS: step {s_float('nps_stepup_pct', 10.0):g}%/yr @ {s_float('nps_return_pct', 9.0):g}%"
+        )
 
         saved = st.form_submit_button("Recompute & save", use_container_width=True)
 
@@ -2417,7 +2422,7 @@ with tab3:
         expense_now_monthly=exp_now, expense_target_monthly=exp_tgt,
         expense_target_year=int(exp_year),
         pf_current=pf_cur, pf_monthly=pf_mo, pf_stepup_pct=s_float("pf_stepup_pct", 5.0),
-        pf_return_pct=s_float("pf_return_pct", 7.5),
+        pf_return_pct=s_float("pf_return_pct", fi_engine.PF_REFERENCE_RATE),
         nps_current=nps_cur, nps_monthly=nps_mo, nps_stepup_pct=s_float("nps_stepup_pct", 10.0),
         nps_return_pct=s_float("nps_return_pct", 9.0),
     )
@@ -2427,7 +2432,9 @@ with tab3:
     cols = st.columns(3)
     for col, (rate, res) in zip(cols, scenarios.items()):
         with col:
-            st.markdown(f"**{rate:.0f}% return scenario**")
+            st.markdown(f"**{rate:.0f}% growth return scenario**")
+            pf_rate = fi_engine.PF_CONSERVATIVE_RATE if rate == 8.0 else live_inp.pf_return_pct
+            st.caption(f"EPF interest {pf_rate:g}%")
             st.metric("Real corpus (today's ₹)", fmt_inr(res.final_total_real),
                       help="Inflation-adjusted — the number that matters")
             st.caption(f"Nominal: {fmt_inr(res.final_total_nominal)}")
