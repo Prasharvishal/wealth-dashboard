@@ -1883,6 +1883,19 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
         st.caption("First projected full funding · " + first)
         if p.get("member_budget"):
             metrics([("Emergency reserve", end["reserve"]), ("Travel balance", end["travel"])])
+        travel_target = p.get("travel_target")
+        if travel_target:
+            first_travel = next(
+                (r["month"] for r in rows if r["travel"] >= travel_target - 0.005),
+                "Outside horizon",
+            )
+            metrics(
+                [
+                    ("Travel milestone", travel_target),
+                    ("First projected travel milestone", first_travel),
+                ]
+            )
+            st.caption("Projected travel contributions continue after the milestone.")
         lines(
             rows,
             dict(
@@ -2554,6 +2567,14 @@ def render():
                 "Reserve is funded first from A. Household deficits can draw it down. Booking and closing costs cannot."
             )
             grid(p, dict(reserve_low="Minimum reserve", reserve="Protected target"), 2)
+            p["travel_target"] = st.number_input(
+                "Travel fund milestone (₹)",
+                min_value=0.0,
+                value=float(p["travel_target"]) if p.get("travel_target") is not None else None,
+                step=10000.0,
+                key=key("travel_target"),
+                help="Contributions continue after this milestone.",
+            )
         elif page == 8:
             fixed(p, records)
         elif page == 10:

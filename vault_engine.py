@@ -405,6 +405,9 @@ def validate(p):
         raise ValueError("Check projection and loan terms.")
     if month(p["invest_start"]) > month(p["invest_end"]):
         raise ValueError("Investment end precedes start.")
+    travel_target = p.get("travel_target")
+    if travel_target is not None and (not isfinite(travel_target) or travel_target < 0):
+        raise ValueError("Use a non-negative travel milestone, or leave it blank.")
     if p["reserve_low"] > p["reserve"]:
         raise ValueError("Emergency minimum exceeds target.")
     if p["down"] > p["price"] or (p["buy"] and not p["price"]):
