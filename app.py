@@ -956,7 +956,11 @@ _epf_from_holdings = (
 
 # Build FI inputs from persisted settings; current corpus = priced growth sleeve
 # unless the user has set an explicit current_corpus override (>0).
+classic_base_rate = s_float("growth_return_pct", 10.0)
+if classic_base_rate not in (10.0, 12.0):
+    classic_base_rate = 10.0
 fi_inp = FIInputs(
+    return_pct=classic_base_rate,
     current_age=s_int("age_self", 30),
     retirement_age=s_int("retirement_age", 50),
     current_corpus=(s_float("current_corpus", 0) or net_worth_growth),
@@ -977,7 +981,7 @@ fi_inp = FIInputs(
     inflation_pct=s_float("inflation_pct", 6.0),
     swr_pct=s_float("swr_pct", 3.5),
 )
-base_result = project(fi_inp)  # 10% baseline-ish (uses stored return default)
+base_result = project(fi_inp)
 _tgt_sleeves = dict(db.get_target_allocation())
 # One-household layer split (Codex/user doctrine 2026-07-20): every holding
 # lands in exactly ONE of FOUR buckets — growth (net_worth_growth = sleeve_pool
@@ -1075,7 +1079,7 @@ k3.metric("FI Progress", f"{base_result.fi_progress_pct:.0f}%",
 fi_date = (f"age {base_result.fi_age}" if base_result.fi_age
            else f">{fi_inp.retirement_age}")
 k4.metric("Est. FI Date", fi_date,
-          help="First age total corpus ≥ FI number (10% baseline)")
+          help=f"First age total corpus ≥ FI number ({classic_base_rate:g}% base growth)")
 
 st.divider()
 
@@ -2369,8 +2373,11 @@ with tab3:
                              value=s_float("monthly_contribution", 100000), step=5000.0)
         mc_step = b3.number_input("Contribution step-up %/yr after fixed period", 0.0, 30.0,
                                   s_float("contribution_stepup_pct", 8.0), step=1.0)
-        flat_years = st.number_input("Years at initial contribution", 1, 30,
+        fixed_col, base_col = st.columns(2)
+        flat_years = fixed_col.number_input("Years at initial contribution", 1, 30,
                                      s_int("contribution_flat_years", 1), step=1)
+        base_rate = base_col.selectbox("Base annual growth return", (10.0, 12.0),
+                                      index=int(classic_base_rate == 12.0), format_func=lambda rate: f"{rate:g}%")
 
         c1, c2, c3 = st.columns(3)
         swr = c1.number_input("Safe withdrawal rate %", 2.0, 6.0,
@@ -2411,6 +2418,7 @@ with tab3:
             "inflation_pct": infl, "current_corpus": cur_corpus,
             "monthly_contribution": mc, "contribution_stepup_pct": mc_step,
             "contribution_flat_years": int(flat_years),
+            "growth_return_pct": base_rate,
             "swr_pct": swr, "expense_now_monthly": exp_now,
             "expense_target_monthly": exp_tgt, "expense_target_year": int(exp_year),
             "pf_current": pf_cur, "pf_monthly": pf_mo,
@@ -2421,7 +2429,7 @@ with tab3:
     # Build inputs from the (possibly just-edited) form values directly.
     live_inp = FIInputs(
         current_age=int(cur_age), retirement_age=int(ret_age), inflation_pct=infl,
-        current_corpus=cur_corpus, monthly_contribution=mc,
+        current_corpus=cur_corpus, monthly_contribution=mc, return_pct=base_rate,
         contribution_stepup_pct=mc_step, contribution_flat_years=int(flat_years), swr_pct=swr,
         expense_now_monthly=exp_now, expense_target_monthly=exp_tgt,
         expense_target_year=int(exp_year),
@@ -2436,7 +2444,8 @@ with tab3:
     cols = st.columns(3)
     for col, (rate, res) in zip(cols, scenarios.items()):
         with col:
-            st.markdown(f"**{rate:.0f}% growth return scenario**")
+            label = "Conservative" if rate == 8.0 else "Base" if rate == base_rate else "Comparison"
+            st.markdown(f"**{label} · {rate:g}% growth return**")
             pf_rate = fi_engine.PF_CONSERVATIVE_RATE if rate == 8.0 else live_inp.pf_return_pct
             st.caption(f"EPF interest {pf_rate:g}%")
             st.metric("Real corpus (today's ₹)", fmt_inr(res.final_total_real),
@@ -2449,12 +2458,12 @@ with tab3:
     # Trajectory chart — real corpus vs real FI number across scenarios.
     st.markdown("##### Trajectory — real corpus vs FI number")
     fig = go.Figure()
-    scen_colors = {8.0: BLUE, 10.0: TEAL, 12.0: GOLD}
-    base = scenarios[10.0]
+    scen_colors = {rate: BLUE if rate == 8.0 else TEAL if rate == base_rate else GOLD for rate in scenarios}
+    base = scenarios[base_rate]
     ages = [r.age for r in base.rows]
     for rate, res in scenarios.items():
         fig.add_scatter(x=ages, y=[r.total_real for r in res.rows],
-                        name=f"{rate:.0f}% (real corpus)", mode="lines",
+                        name=f"{rate:g}%{' base' if rate == base_rate else ''} (real corpus)", mode="lines",
                         line=dict(color=scen_colors[rate], width=2))
     fig.add_scatter(x=ages, y=[r.fi_number_real for r in base.rows],
                     name="FI number (real)", mode="lines",
@@ -2466,7 +2475,7 @@ with tab3:
     )
     st.plotly_chart(fig, use_container_width=True, key="goals_chart")
 
-    with st.expander("Year-by-year table (10% scenario)"):
+    with st.expander(f"Year-by-year table ({base_rate:g}% base scenario)"):
         rows = [{
             "Age": r.age,
             "Growth": fmt_inr(r.growth_nominal),
