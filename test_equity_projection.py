@@ -1,6 +1,8 @@
 """Offline regression coverage for linked equity valuations and compounding."""
 
 from copy import deepcopy
+from io import BytesIO
+from zipfile import ZipFile
 from datetime import date
 from unittest import TestCase
 from unittest.mock import patch
@@ -89,3 +91,28 @@ class EquityProjection(TestCase):
         changed_records[0]["life"] = "Closed"
         closed_opening = records.projection_inputs(changed_records)
         self.assertAlmostEqual(engine.project(self.plan, closed_opening)[-1]["net"], 244.0)
+
+    def test_nse_daily_close_fallback(self):
+        day = date(2024, 2, 2)
+        data = (
+            "TradDt,TckrSymb,SctySrs,ClsPric\n"
+            "2024-02-02,SAMPLE,EQ,35.0\n"
+            "2024-02-02,SAMPLE,BE,99.0\n"
+            "2024-02-01,OLDER,EQ,10.0\n"
+        )
+        buffer = BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr("BhavCopy_NSE_CM_0_0_0_20240202_F_0000.csv", data)
+        market.load_quotes.clear()
+        self.addCleanup(market.load_quotes.clear)
+        with (
+            patch.object(market, "today", return_value=day),
+            patch.object(market, "expected_nse_day", return_value=day),
+            patch.object(market, "public_history", return_value={}),
+        ):
+            parsed = market.parse_nse_close(buffer.getvalue(), day)
+            self.assertEqual(parsed, {"SAMPLE": 35.0})
+            with patch.object(market, "nse_daily_close", return_value=(day.isoformat(), parsed)):
+                quotes, sources, _ = market.load_quotes(("SAMPLE.NS",), day)
+            self.assertEqual(quotes["SAMPLE.NS"], {day.isoformat(): 35.0})
+            self.assertEqual(sources["SAMPLE.NS"], "NSE published close")

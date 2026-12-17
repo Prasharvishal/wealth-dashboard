@@ -342,7 +342,7 @@ def market_panel(records, total, page):
             else ("₹" if code.isdigit() or code.endswith((".NS", ".BO")) else "USD")
         )
         st.caption(
-            "Last available price in each period, including the current partial month. Historical unit prices exclude contributions and redemptions. Fund history from MFAPI, latest NAV from AMFI when available. Listed prices and FX from Yahoo Finance."
+            "Last available price in each period, including the current partial month. Historical unit prices exclude contributions and redemptions. Fund history from MFAPI, latest NAV from AMFI when available. Listed prices from Yahoo Finance and published NSE closing reports. FX from Yahoo Finance."
         )
         frame(
             [{"Price date": d, f"Unit price ({currency})": v} for d, v in reversed(series)],

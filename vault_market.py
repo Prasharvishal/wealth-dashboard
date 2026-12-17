@@ -1,6 +1,9 @@
 """Read-only market overlays. Only public instrument identifiers reach quote providers."""
 
 from concurrent.futures import ThreadPoolExecutor
+import csv
+import io
+from zipfile import BadZipFile, ZipFile
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import math
@@ -135,6 +138,7 @@ def clear_quotes():
     prices.amfi_quotes.clear()
     growth_index.clear()
     load_quotes.clear()
+    nse_daily_close.clear()
 
 
 def symbol_for(row):
@@ -175,6 +179,61 @@ def symbols(records):
     return tuple(sorted(codes))
 
 
+def expected_nse_day(calendar_day):
+    day = calendar_day
+    if datetime.now(IST).hour < 17:
+        day -= timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day
+
+
+def parse_nse_close(content, day):
+    """Read the dated NSE capital-market close for its standard EQ series."""
+    stamp = day.isoformat()
+    filename = f"BhavCopy_NSE_CM_0_0_0_{day:%Y%m%d}_F_0000.csv"
+    with ZipFile(io.BytesIO(content)) as archive:
+        report = archive.getinfo(filename)
+        if report.file_size > 15_000_000:
+            raise ValueError("Unexpected exchange report size.")
+        with archive.open(report) as entry:
+            reader = csv.DictReader(io.TextIOWrapper(entry, encoding="utf-8-sig"))
+            required = {"TradDt", "TckrSymb", "SctySrs", "ClsPric"}
+            if not required.issubset(reader.fieldnames or []):
+                raise ValueError("Unexpected exchange report columns.")
+            return {
+                row["TckrSymb"]: float(row["ClsPric"])
+                for row in reader
+                if row["TradDt"] == stamp
+                and row["SctySrs"] == "EQ"
+                and usable(stamp, row["ClsPric"])
+            }
+
+
+@st.cache_data(ttl=3600, max_entries=4, show_spinner=False)
+def nse_daily_close(calendar_day):
+    """Fetch the latest published public exchange report, skipping market holidays."""
+    start = expected_nse_day(calendar_day)
+    for offset in range(7):
+        day = start - timedelta(days=offset)
+        if day.weekday() >= 5:
+            continue
+        filename = f"BhavCopy_NSE_CM_0_0_0_{day:%Y%m%d}_F_0000.csv.zip"
+        try:
+            response = requests.get(
+                "https://archives.nseindia.com/content/cm/" + filename, timeout=(4, 10)
+            )
+            if response.status_code == 404:
+                continue
+            response.raise_for_status()
+            prices_by_symbol = parse_nse_close(response.content, day)
+            if prices_by_symbol:
+                return day.isoformat(), prices_by_symbol
+        except (requests.RequestException, ValueError, KeyError, OSError, BadZipFile):
+            break
+    return "", {}
+
+
 @st.cache_data(ttl=3600, max_entries=16, show_spinner=False)
 def load_quotes(codes, calendar_day):
     """Cache only public quotes. A new IST day invalidates the previous cache immediately."""
@@ -184,6 +243,15 @@ def load_quotes(codes, calendar_day):
         tasks = {code: pool.submit(public_history, code) for code in codes}
         published = prices.amfi_quotes() if any(c.isdigit() for c in codes) else {}
         data = {code: f.result() for code, f in tasks.items()}
+    exchange_day, exchange_prices = "", {}
+    nse_codes = [code for code in codes if code.endswith(".NS")]
+    expected = expected_nse_day(calendar_day).isoformat()
+    if any(max(data[code], default="") < expected for code in nse_codes):
+        exchange_day, exchange_prices = nse_daily_close(calendar_day)
+    for code in nse_codes:
+        symbol = code.removesuffix(".NS")
+        if symbol in exchange_prices:
+            data[code][exchange_day] = exchange_prices[symbol]
     sources = {}
     for code, series in data.items():
         if code in published:
@@ -196,6 +264,12 @@ def load_quotes(codes, calendar_day):
             sources[code] = (
                 "AMFI" if code in published and max(series) == published[code][0] else "MFAPI"
             )
+        elif (
+            code in nse_codes
+            and code.removesuffix(".NS") in exchange_prices
+            and max(series) == exchange_day
+        ):
+            sources[code] = "NSE published close"
         else:
             sources[code] = "Yahoo Finance"
     return data, sources, datetime.now(IST).strftime("%d %b %Y · %H:%M IST")
