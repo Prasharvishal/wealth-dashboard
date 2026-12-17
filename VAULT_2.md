@@ -46,6 +46,27 @@ Comparison, import it behind the destination login, then save it as
 **Household**. That named plan takes precedence at the next login. Versions
 are retained. Saved plans reuse the latest reconciled opening balances.
 
+## Daily prices and monthly history
+
+Command Centre, Current Assets and Portfolio Analytics fetch public prices
+after login. The view refreshes hourly while open and catches up on reopening.
+Use **Refresh prices** to bypass the hourly cache. The app does not require
+a background process. The market estimate is separate from ledger marks,
+verified totals, historical snapshots and plan inputs.
+
+AMFI supplies mutual fund NAVs. MFAPI supplies daily history and fallback
+NAVs. Yahoo Finance supplies listed prices and USD/INR. Monthly history
+shows the last observed price in each month, including the current month.
+The estimate uses a common date for each combined fund or currency pair.
+Unavailable or stale prices are identified. Statement assets retain their
+stored values. Only public instrument identifiers go to price providers.
+
+For a combined fund, review the full balance of each plan and the statement
+date in Current Assets. The ledger quantity remains one aggregate. A
+scheduled SIP never posts a purchase. Update units from an actual allotment
+statement and confirm the reconciliation. An inferred scheme match can
+display a reference NAV only until the unit balance is confirmed.
+
 ## First reconciliation
 
 1. Review all marks, quantities, dates and evidence in Current Assets and Net
@@ -138,7 +159,7 @@ read raw tables directly will not automatically apply archive filters.
 Run offline tests from the application directory.
 
 ```sh
-.venv/bin/python -m unittest test_vault
+.venv/bin/python -m unittest test_vault test_market
 .venv/bin/python test_scan_engine.py
 .venv/bin/python test_app_scanner_tab.py
 ```

@@ -26,7 +26,14 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS vault_revisions (
     body TEXT NOT NULL, UNIQUE(kind,ref,revision))"""
 TABLES = {"holding": "holdings", "liability": "liabilities"}
 FIELDS = {
-    "holding": ("quantity", "manual_price", "buy_date", "maturity_date", "maturity_provenance"),
+    "holding": (
+        "asset_name",
+        "quantity",
+        "manual_price",
+        "buy_date",
+        "maturity_date",
+        "maturity_provenance",
+    ),
     "liability": ("outstanding", "emi", "rate_pct", "tenure_months", "start_date"),
 }
 

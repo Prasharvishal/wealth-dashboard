@@ -13,6 +13,7 @@ import streamlit as st
 import db
 import vault_engine as e
 import vault_records as rec
+import vault_market as market
 import returns
 
 PAGES = (
@@ -212,6 +213,189 @@ def new_plan(records):
     return p
 
 
+def rupees(amount):
+    whole, cents = f"{abs(amount):.2f}".split(".")
+    groups = [whole[-3:]]
+    left = whole[:-3]
+    while left:
+        groups.insert(0, left[-2:])
+        left = left[:-2]
+    return ("−" if amount < 0 else "") + "₹" + ",".join(groups) + "." + cents
+
+
+# Streamlit exposed fragments under an experimental name before 1.37.
+fragment = getattr(st, "fragment", None) or st.experimental_fragment
+
+
+@fragment(run_every="1h")
+def market_panel(records, total, page):
+    if not st.session_state.get("vault_v2_authed"):
+        return
+    active = market.active(records)
+    if not active:
+        return
+    st.markdown("#### Latest market values")
+    if st.button("Refresh prices", key="refresh_market"):
+        market.clear_quotes()
+    with st.spinner("Checking published prices…"):
+        codes = market.symbols(records)
+        if not codes:
+            st.caption("No market prices linked. Stored balances are shown above.")
+            return
+        data, sources, checked = market.load_quotes(codes, market.today())
+        marks, legs = market.valuation(records, data, sources)
+    count = sum(m["Status"] == "Estimated" for m in marks)
+    assets = sum(m["Used (₹)"] for m in marks)
+    metrics(
+        [
+            ("Estimated assets", assets),
+            ("Estimated net", assets - total["Loan"] - total["Personal loan"]),
+            ("Recent prices applied", f"{count} of {len(marks)}"),
+        ]
+    )
+    st.caption(
+        f"Checked {checked} · Refreshes hourly while this view is open. Other balances use dated or stored values. Prices leave the ledger and projections unchanged."
+    )
+    if any(
+        m["Status"].startswith(
+            (
+                "Stale",
+                "Quote unavailable",
+                "FX unavailable",
+                "No matching",
+                "Feed unavailable",
+                "Check changed",
+            )
+        )
+        for m in marks
+    ):
+        st.warning("Some prices are older or unavailable. Check the dates and sources below.")
+    for item, mark in zip(active, marks):
+        meta = item["meta"]
+        if not meta.get("positions"):
+            continue
+        st.markdown("**" + item["name"] + "**")
+        st.metric("Fund value", rupees(mark["Used (₹)"]))
+        st.caption(
+            f"{mark['Source']} · NAV {mark['Price date'] or 'unavailable'} · Units as of {meta['units_asof']} · {mark['Status']}"
+        )
+        for leg in legs:
+            if leg["ID"] != item["id"]:
+                continue
+            st.write(
+                f"{leg['Plan']} · {leg['Units']:,.3f} units × ₹{leg['NAV']:.4f} = {rupees(leg['Value (₹)'])}"
+            )
+        if meta.get("current_sip"):
+            target = next(x["label"] for x in meta["positions"] if x["code"] == meta["sip_code"])
+            st.caption(
+                f"{target} SIP · {rupees(meta['current_sip'])} monthly. Update statement units after allotment. Scheduled debits do not add units."
+            )
+    with st.expander("Prices, sources and monthly history", expanded=page == 4):
+        frame(marks)
+        st.caption(
+            "NAV only means the unit balance needs confirmation. Statement balances include deposits and retirement accounts. A stale price is over four calendar days old."
+        )
+        options = [code for code in codes if data.get(code)]
+        if not options:
+            st.caption("Price history is temporarily unavailable.")
+            return
+        labels = {x["Code"]: x["Holding"] + " · " + x["Plan"] for x in legs}
+        for item in active:
+            if not item["meta"].get("positions"):
+                labels.setdefault(market.symbol_for(item["row"]), item["name"])
+        code = st.selectbox(
+            "Price history",
+            options,
+            format_func=lambda c: f"{labels.get(c, c)} · {c}",
+            key="market_history",
+        )
+        interval = st.radio(
+            "Frequency", ["Monthly", "Daily"], horizontal=True, key="market_interval"
+        )
+        values = data[code]
+        series = market.closing_prices(values) if interval == "Monthly" else sorted(values.items())
+        currency = (
+            "₹ per USD"
+            if code == market.FX
+            else ("₹" if code.isdigit() or code.endswith((".NS", ".BO")) else "USD")
+        )
+        st.caption(
+            "Last available price in each period, including the current partial month. Historical unit prices exclude contributions and redemptions. Fund history from MFAPI, latest NAV from AMFI when available. Listed prices and FX from Yahoo Finance."
+        )
+        frame(
+            [{"Price date": d, f"Unit price ({currency})": v} for d, v in reversed(series)],
+            height=245,
+        )
+
+
+def fund_fields(item, extra):
+    """Collect dated statement balances without posting purchases or changing cost."""
+    meta, row = item["meta"], item["row"]
+    positions = deepcopy(meta.get("positions", []))
+    if not positions:
+        suggestion = market.symbol_for(row)
+        if not suggestion:
+            return True
+        positions = [
+            dict(
+                code=suggestion,
+                label="Direct Growth" if "direct" in item["name"].lower() else "Regular Growth",
+                units=None,
+            )
+        ]
+    st.markdown("**Fund statement**")
+    st.caption(
+        "Confirm the scheme code and enter the full unit balance after each allotment. The ledger holds one combined value. This form does not post a transaction."
+    )
+    for pos in positions:
+        pos["units"] = st.number_input(
+            f"{pos['label']} units · AMFI {pos['code']}",
+            min_value=0.0,
+            value=pos["units"],
+            format="%.6f",
+            step=0.001,
+        )
+    reported = st.date_input(
+        "Statement units as of",
+        date.fromisoformat(meta["units_asof"]) if meta.get("units_asof") else None,
+        min_value=date(1900, 1, 1),
+        max_value=market.today(),
+    )
+    code = st.selectbox(
+        "Monthly SIP plan",
+        [x["code"] for x in positions],
+        index=next((i for i, x in enumerate(positions) if x["code"] == meta.get("sip_code")), 0),
+        format_func=lambda c: next(x["label"] for x in positions if x["code"] == c),
+    )
+    sip = st.number_input(
+        "Current monthly SIP (₹)",
+        min_value=0.0,
+        value=float(meta.get("current_sip", 0)),
+        step=500.0,
+    )
+    if (
+        not reported
+        and not sip
+        and not meta.get("positions")
+        and all(x["units"] is None for x in positions)
+    ):
+        return True
+    if not reported or not all(x["units"] and x["units"] > 0 for x in positions):
+        return False
+    extra.update(
+        positions=positions, units_asof=reported.isoformat(), current_sip=sip, sip_code=code
+    )
+    if positions == meta.get("positions") and extra["units_asof"] == meta.get("units_asof"):
+        extra.update(
+            {
+                k: meta[k]
+                for k in ("saved_navs", "nav_date", "reported_value", "reported_date")
+                if k in meta
+            }
+        )
+    return True
+
+
 def review(records, tx, revisions, p):
     st.markdown("#### Reconcile the household ledger")
     st.caption(
@@ -254,7 +438,7 @@ def review(records, tx, revisions, p):
     r, meta = item["row"], item["meta"]
     kind = item["kind"]
     asset = kind == "holding"
-    if item["role"] == "Mid-Cap":
+    if item["role"] == "Mid-Cap" and not meta.get("positions"):
         st.info(
             f"User Reported · {p['mid_date']} · {money(p['mid'])} · Direct {p['direct']:,.3f} + Regular {p['regular']:,.3f} units. Estimated cost {money(p['mid_cost'])}. Check both plans before correcting a combined record."
         )
@@ -284,8 +468,18 @@ def review(records, tx, revisions, p):
             "tenure_months": "Remaining months",
             "start_date": "Start",
         }
+        aggregate = (
+            asset
+            and item["category"] in market.FUNDS
+            and r["quantity"] == 1
+            and (meta.get("positions") or not r.get("ticker"))
+        )
+        if aggregate:
+            descriptions["manual_price"] = "Stored combined value (₹)"
         for field in rec.FIELDS[kind]:
-            if field == "maturity_provenance":
+            if field in ("asset_name", "maturity_provenance") or (
+                aggregate and field == "quantity"
+            ):
                 continue
             value = r.get(field)
             if "date" in field:
@@ -311,6 +505,7 @@ def review(records, tx, revisions, p):
             if value != r[field]:
                 fields[field] = value
         extra = {}
+        fund_ok = not aggregate or fund_fields(item, extra)
         if asset:
             for k, title in (
                 ("product", "Product / scheme"),
@@ -327,6 +522,8 @@ def review(records, tx, revisions, p):
         if submit:
             if not confirm or (status == "Verified" and (not asof or not notes.strip())):
                 st.error("Confirm the review. Verified entries need a date and evidence reference.")
+            elif not fund_ok:
+                st.error("Provide positive balances for each plan and their statement date.")
             elif any(
                 fields.get(k, r.get(k)) is None
                 for k in (("quantity",) if asset else ("outstanding",))
@@ -1391,10 +1588,12 @@ def render():
         st.caption(
             f"{pending} active records to verify · Verified net subtotal {subtotal}. Reported commitments are excluded until recorded."
         )
+        market_panel(records, total, page)
         mid = [r for r in records if r["role"] == "Mid-Cap" and r["life"] == "Active"]
         if (
             mid
             and p["reported"]
+            and not all(r["meta"].get("positions") for r in mid)
             and (
                 abs(sum(r["value"] for r in mid) - p["mid"]) > 0.01
                 or abs(sum(r["row"]["quantity"] for r in mid) - p["direct"] - p["regular"]) > 0.0001

@@ -73,37 +73,41 @@ def get_usd_inr():
 # ---------------------------------------------------------------------------
 # AMFI mutual-fund NAVs
 # ---------------------------------------------------------------------------
-@st.cache_data(ttl=3600, show_spinner=False)
-def fetch_amfi_navs():
-    """Download + parse the full AMFI NAV dump into {scheme_code: nav_float}.
-
-    Source: https://www.amfiindia.com/spages/NAVAll.txt (semicolon-delimited).
-    Each data line is:
-        Scheme Code;ISIN Payout;ISIN Reinvest;Scheme Name;NAV;Date
-    Header rows, blank lines and AMC/category labels lack the 6-field shape and
-    are skipped. Failure behaviour: returns an empty dict on any network/parse
-    error, which makes every MF holding fall back to its last-stored NAV.
-    """
+def parse_amfi(text):
+    """AMFI publishes both a six-column file and a split scheme/plan/option file."""
+    import math
     navs = {}
-    try:
-        resp = requests.get(AMFI_URL, timeout=REQUEST_TIMEOUT)
-        resp.raise_for_status()
-        for line in resp.text.splitlines():
-            parts = line.split(";")
-            if len(parts) < 6:
-                continue
-            code = parts[0].strip()
-            nav_raw = parts[4].strip()
-            if not code.isdigit():
-                continue
-            try:
-                navs[code] = float(nav_raw)
-            except ValueError:
-                # NAVs occasionally appear as 'N.A.' for suspended schemes.
-                continue
-    except Exception:
-        return {}
+    for line in text.splitlines():
+        fields = [s.strip() for s in line.split(";")]
+        if len(fields) < 6 or not fields[0].isdigit():
+            continue
+        try:
+            price = float(fields[-2])
+            day = datetime.strptime(fields[-1], "%d-%b-%Y").date().isoformat()
+        except ValueError:
+            continue
+        if math.isfinite(price) and price > 0:
+            navs[fields[0]] = (day, price, " · ".join(fields[3:-2]))
     return navs
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def amfi_quotes():
+    for url in (AMFI_URL, "https://portal.amfiindia.com/spages/NAVAll.txt"):
+        try:
+            response = requests.get(url, timeout=(3, 7))
+            response.raise_for_status()
+            quotes = parse_amfi(response.text)
+            if quotes:
+                return quotes
+        except requests.RequestException:
+            continue
+    return {}
+
+
+def fetch_amfi_navs():
+    """Backward-compatible price-only mapping for Classic tools."""
+    return {code: row[1] for code, row in amfi_quotes().items()}
 
 
 def get_mf_nav(scheme_code):

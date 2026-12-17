@@ -27,6 +27,7 @@ import streamlit as st
 import db
 import vault_engine
 import vault_records
+import vault_market
 import vault_ui
 import vault_login
 import prices
@@ -50,7 +51,7 @@ import xirr as _xirr_mod
 
 def _freshen_modules():
     reloaded = False
-    for _m in (db, prices, _xirr_mod, returns, fi_engine, _parse_entry_mod, scan_engine, vault_engine, vault_records, vault_ui, vault_login):
+    for _m in (db, prices, _xirr_mod, returns, fi_engine, _parse_entry_mod, scan_engine, vault_engine, vault_records, vault_market, vault_ui, vault_login):
         try:
             _mt = _os.path.getmtime(_m.__file__)
             _seen = getattr(_m, "__loaded_mtime__", None)
