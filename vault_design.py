@@ -85,6 +85,8 @@ STYLES = """
 .mv-key i{flex-shrink:0;box-shadow:none}
 .mv-leg strong{font-size:.9rem}
 .mv-band{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));gap:12px}
+.mv-band.mv-horizons{grid-template-columns:repeat(4,minmax(0,1fr))}
+.mv-horizons .mv-tile strong{color:#76efd3}
 .mv-tile{padding:18px;border-radius:16px;border:1px solid #26394f;background:#101d2d}
 .mv-tile strong{display:block;letter-spacing:-.035em;font-size:1.43rem;color:#f2f7ff;margin-bottom:3px}
 .mv-track{height:5px;border-radius:9px;background:#253a51;margin-top:16px;overflow:hidden}
@@ -93,6 +95,8 @@ STYLES = """
 @media(max-width:760px){
  .stMainBlockContainer.block-container,.block-container{padding:3.45rem 1rem 3rem}
  .mv-split{grid-template-columns:1fr}.mv-model{grid-template-columns:49% 51%}
+ .mv-band.mv-horizons{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .mv-horizons .mv-tile{padding:13px}.mv-horizons .mv-tile strong{font-size:1.25rem}
  .mv-detail{margin-top:13px;gap:1.2rem}.mv-detail strong{font-size:1rem}
  .mv-hero{border-radius:18px;padding:19px}.mv-leg strong,.mv-key{font-size:.79rem}.mv-key{gap:6px}
  [data-testid=stHorizontalBlock]:has(.st-key-jump_13){display:grid;grid-template-columns:1.05fr .95fr 1fr;gap:6px}
@@ -263,7 +267,7 @@ def dashboard(records, total, fmt):
     )
 
 
-def tiles(items):
+def tiles(items, compact=False):
     html = ""
     for i, (title, amount, detail, fraction) in enumerate(items):
         bar = (
@@ -272,4 +276,5 @@ def tiles(items):
             else f'<div class="mv-track"><div style="width:{max(0, min(1, fraction)) * 100:.3f}%;background:{COLORS[i % len(COLORS)]}"></div></div>'
         )
         html += f'<div class="mv-tile"><div class="mv-small">{escape(title)}</div><strong>{escape(amount)}</strong><div class="mv-small">{escape(detail)}</div>{bar}</div>'
-    st.html(f'<div class="mv-band">{html}</div>')
+    style = "mv-band mv-horizons" if compact else "mv-band"
+    st.html(f'<div class="{style}">{html}</div>')

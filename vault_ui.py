@@ -1612,6 +1612,362 @@ def download(name, rows):
     )
 
 
+HORIZONS = (1, 10, 15, 20)
+
+
+def horizon_projections(plan, opening):
+    """Calculate the four requested horizons independently of the draft horizon slider."""
+    assumptions = {**plan, "years": max(HORIZONS)}
+    cases = e.scenarios(assumptions)
+    return {
+        name: e.project(cases[name], opening) for name in ("Conservative", "Base", "Optimistic")
+    }
+
+
+def horizon_table(fields, values):
+    """Present comparable balances in lakh, while calculations remain in rupees."""
+    return [
+        {
+            "Component": label,
+            **{f"{year} yr": round(data.get(field, 0.0) / 1e5, 2) for year, data in values.items()},
+        }
+        for label, field in fields
+    ]
+
+
+@fragment(run_every="30s")
+def projection_data_watch(signature):
+    if not st.session_state.get("vault_v2_authed"):
+        return
+    try:
+        current = rec.fingerprint(rec.snapshot())
+    except Exception:
+        st.warning(
+            "Financial data refresh is temporarily unavailable. Retrying while this view is open."
+        )
+        return
+    if current != signature:
+        st.rerun()
+    st.caption(
+        "Financial records are checked every 30 seconds while this view is open. "
+        "Linked market prices refresh hourly and on the next calendar day."
+    )
+
+
+def render_projection_summary(p, opening, records, total, revision=None):
+    cases = horizon_projections(p, opening)
+    rows = cases["Base"]
+    horizons = {year: rows[12 * year - 1] for year in HORIZONS}
+    scope = f"Saved Household · revision {revision}" if revision else "Current planning draft"
+    st.markdown("### 1, 10, 15 & 20-year projection summary")
+    taxes = [p["tax"], p["fixed_tax"], *[asset["tax"] for asset in p["mix"].values()]]
+    tax_scope = "Pre-tax projection" if not any(taxes) else "Configured investment tax assumptions"
+    st.caption(
+        f"{scope} · Starts {p['start']} · Inflation {p['inflation']:g}% annually · {tax_scope}."
+    )
+    design.tiles(
+        [
+            (
+                f"{year} year{'s' if year > 1 else ''} · {row['month']}",
+                money(row["net"]),
+                f"Today's rupees {money(row['real'])}",
+                None,
+            )
+            for year, row in horizons.items()
+        ],
+        compact=True,
+    )
+    if not p["detailed"]:
+        st.caption(
+            "Projected wealth includes modeled debts only. The combined-EMI budget excludes outstanding bank principal from the wealth calculation."
+        )
+        loan_closure_warning(p, records)
+        if total["Loan"] > 0:
+            floor = max(0.0, total["Loan"] - sum(r["debt_payment"] for r in rows[:12]))
+            if floor:
+                st.caption(
+                    f"At the one-year horizon, the reported bank balance implies at least {money(floor)} "
+                    f"still outstanding before interest. Conditional net wealth ceiling {money(horizons[1]['net'] - floor)}."
+                )
+    else:
+        st.caption(
+            "Projected wealth deducts the included loan schedules. Check all active liabilities are covered."
+        )
+    opening_debt = p["personal"] + sum(
+        loan["balance"] for loan in p["loans"] if p["detailed"] and loan["include"]
+    )
+    st.caption(
+        f"Recorded assets {money(total['assets'])} · liabilities {money(total['Loan'] + total['Personal loan'])} "
+        f"· recorded net {money(total['net'])} · modeled opening assets {money(rows[0]['opening'] + opening_debt)}."
+    )
+
+    st.markdown("#### Wealth by return scenario")
+    trajectory = go.Figure()
+    for name, color in (
+        ("Conservative", "#8ba4ff"),
+        ("Base", "#52e3c2"),
+        ("Optimistic", "#bf9afc"),
+    ):
+        annual_rows = cases[name][11::12]
+        trajectory.add_scatter(
+            x=[r["month"][:4] for r in annual_rows],
+            y=[r["net"] / 1e7 for r in annual_rows],
+            name=name,
+            mode="lines",
+            line=dict(color=color, width=3 if name == "Base" else 2),
+            hovertemplate="₹%{y:,.2f} Cr<extra>%{fullData.name}</extra>",
+        )
+    trajectory.add_scatter(
+        x=[r["month"][:4] for r in rows[11::12]],
+        y=[r["real"] / 1e7 for r in rows[11::12]],
+        name="Base · today's rupees",
+        mode="lines",
+        line=dict(color="#f4c47c", width=2, dash="dash"),
+        hovertemplate="₹%{y:,.2f} Cr<extra>%{fullData.name}</extra>",
+    )
+    trajectory.update_yaxes(title_text="₹ crore", rangemode="tozero")
+    chart(trajectory, height=380)
+    forecasts = {
+        year: {
+            "base": row["net"],
+            "real": row["real"],
+            "conservative": cases["Conservative"][year * 12 - 1]["net"],
+            "optimistic": cases["Optimistic"][year * 12 - 1]["net"],
+        }
+        for year, row in horizons.items()
+    }
+    st.caption("Projected wealth by horizon · ₹ lakh")
+    frame(
+        horizon_table(
+            (
+                ("Base projection", "base"),
+                ("Base in today's rupees", "real"),
+                ("Conservative", "conservative"),
+                ("Optimistic", "optimistic"),
+            ),
+            forecasts,
+        )
+    )
+    st.caption(
+        "Return scenarios shift home, diversified and Mid-Cap assumptions by ±3 percentage points. "
+        "Conservative EPF uses 7.5%. Market returns and future EPF rates remain assumptions."
+    )
+
+    st.markdown("#### Asset-wise projection")
+    assets = (
+        ("Home fund", "home"),
+        ("Emergency reserve", "reserve"),
+        ("Travel fund", "travel"),
+        ("Joint diversified investments", "diversified"),
+        ("Existing stocks and ETFs", "existing_equity"),
+        ("Existing and ongoing mutual funds", "additional_mf"),
+        ("Mid-Cap investment", "mid"),
+        ("Separate gold", "additional_gold"),
+        ("NSC and fixed income", "fixed"),
+        ("EPF credited balance", "epf"),
+        ("Unallocated cash", "cash"),
+        ("Other assets", "other"),
+        ("Property", "property"),
+        ("Builder payments", "builder_credit"),
+        ("Chit receivable", "chit_receivable"),
+    )
+    # Reflect any remaining modeled asset (e.g. a pending booking refund) exactly once.
+    for row in horizons.values():
+        row["gross_assets"] = row["net"] + row["debt"]
+        row["other_modeled_assets"] = row["gross_assets"] - sum(row[k] for _, k in assets)
+    asset_groups = (
+        ("Home and property", ("home", "property", "builder_credit")),
+        ("Emergency and travel", ("reserve", "travel")),
+        ("Diversified, stocks and funds", ("diversified", "existing_equity", "additional_mf")),
+        ("Mid-Cap", ("mid",)),
+        ("EPF", ("epf",)),
+        ("Fixed income and gold", ("fixed", "additional_gold")),
+        ("Cash and other", ("cash", "other", "chit_receivable", "other_modeled_assets")),
+    )
+    composition = go.Figure()
+    labels = [f"{year} yr" for year in HORIZONS]
+    for i, (name, fields) in enumerate(asset_groups):
+        composition.add_bar(
+            x=labels,
+            y=[sum(row[field] for field in fields) / 1e7 for row in horizons.values()],
+            name=name,
+            marker_color=COLORS[i],
+            hovertemplate="₹%{y:,.2f} Cr<extra>%{fullData.name}</extra>",
+        )
+    composition.update_layout(barmode="stack", bargap=0.36)
+    composition.update_yaxes(title_text="₹ crore", rangemode="tozero")
+    chart(composition, height=400)
+    asset_fields = list(assets[:11])
+    asset_fields.extend(
+        (label, field)
+        for label, field in assets[11:]
+        if any(abs(row[field]) > 0.005 for row in horizons.values())
+    )
+    if any(abs(row["other_modeled_assets"]) > 0.005 for row in horizons.values()):
+        asset_fields.append(("Other modeled assets or refunds", "other_modeled_assets"))
+    asset_fields.extend(
+        (
+            ("Gross modeled assets", "gross_assets"),
+            ("Modeled outstanding debt", "debt"),
+            ("Projected wealth", "net"),
+            ("Available liquid subtotal", "liquid"),
+            ("Restricted subtotal", "restricted"),
+        )
+    )
+    st.caption("Closing balances · ₹ lakh. The liquid and restricted figures are subtotals.")
+    frame(horizon_table(asset_fields, horizons), height=570)
+
+    st.markdown("#### Cumulative contributions and gains")
+    flow_fields = (
+        ("Joint investments", "new_investments"),
+        ("Emergency and travel deposits", "earmarked_contribution"),
+        ("Mid-Cap SIP", "input_sip"),
+        ("Mutual fund SIPs", "input_mf_sip"),
+        ("Separate gold deposits", "input_gold_sip"),
+        ("Payroll EPF deposits", "epf_contribution"),
+        ("Total investment contributions", "contributions"),
+        ("Estimated gains and credited interest", "gains"),
+        ("Cash retained", "cash_retained"),
+        ("Bank repayments", "debt_payment"),
+        ("Personal loan repayments", "personal"),
+        ("Chit contributions", "chit_total"),
+        ("Emergency / travel shortfall", "earmarked_shortfall"),
+        ("Fixed joint investment target shortfall", "joint_target_shortfall"),
+        ("Estimated investment tax", "investment_tax"),
+    )
+    cumulative = {}
+    for year in HORIZONS:
+        through = rows[: year * 12]
+        cumulative[year] = {
+            field: sum(r[field] for r in through)
+            for _, field in flow_fields
+            if field not in ("chit_total", "joint_target_shortfall")
+        }
+        cumulative[year]["joint_target_shortfall"] = sum(
+            max(0.0, (r["investment_target"] or 0.0) - r["new_investments"])
+            for r in through
+            if r["investment_target"] is not None
+        )
+        cumulative[year]["chit_total"] = sum(
+            r["input_first_chit"] + r["input_second_chit"] for r in through
+        )
+        cumulative[year]["eps"] = sum(r["eps"] for r in through)
+    st.caption("Cumulative cash flows from projection start · ₹ lakh")
+    frame(horizon_table(flow_fields, cumulative), height=505)
+
+    st.markdown("#### Retirement and fixed income")
+    retirement_fields = [
+        ("Combined credited EPF", "epf"),
+        ("Accrued interest awaiting credit", "epf_accrued"),
+    ]
+    if p.get("epf"):
+        names = p.get("members", ["Partner A", "Partner B"])
+        retirement_fields[1:1] = [(f"{names[0]} EPF", "epf_a"), (f"{names[1]} EPF", "epf_b")]
+    eps_values = {
+        year: {**row, "cumulative_eps": cumulative[year]["eps"]} for year, row in horizons.items()
+    }
+    retirement_fields.append(("Cumulative EPS contributions", "cumulative_eps"))
+    st.caption(
+        "Retirement totals · ₹ lakh. Pending interest and pension contributions remain separate from credited EPF."
+    )
+    frame(horizon_table(retirement_fields, eps_values))
+    schedule = e.fixed_schedule(p, opening)
+    if schedule:
+        metrics(
+            [
+                ("Opening fixed income", sum(x["value"] for x in schedule)),
+                ("Expected first maturity", sum(x["amount"] or 0 for x in schedule)),
+                (
+                    "Pledged maturity proceeds",
+                    sum((x["amount"] or 0) for x in schedule if x["pledged"]),
+                ),
+            ]
+        )
+        if p["renewal"] is not None:
+            cycles = p.get("renewal_limit")
+            st.caption(
+                f"Unpledged proceeds renew at {p['renewal']:g}% annually for {p['cycle']} years per cycle."
+                + (f" Maximum renewal cycles {cycles}." if cycles is not None else "")
+                + " Linked liens remain in force until confirmed."
+            )
+            if (
+                cycles == 1
+                and any(x["pledged"] for x in schedule)
+                and all(x["amount"] for x in schedule)
+            ):
+                maturity_total = sum(x["amount"] for x in schedule)
+                st.caption(
+                    f"If all liens are released and the entire maturity proceeds renew for one cycle, "
+                    f"the illustrative fixed-income balance is {money(maturity_total * (1 + p['renewal'] / 100) ** p['cycle'])}."
+                )
+
+    st.markdown("#### Financial milestones")
+
+    def first_month(field, target):
+        return next(
+            (r["month"] for r in rows if r[field] >= target - 0.005), "Outside 20-year horizon"
+        )
+
+    goals = []
+    if p["reserve"]:
+        goals.append(("Emergency target reached", first_month("reserve", p["reserve"])))
+    if p.get("travel_target"):
+        goals.append(("Travel milestone reached", first_month("travel", p["travel_target"])))
+    if p["personal"]:
+        goals.append(
+            (
+                "Personal repayment ends",
+                next(
+                    (r["month"] for r in rows if r["commitment_left"] <= 0.005),
+                    "Outside 20-year horizon",
+                ),
+            )
+        )
+    if p["release"] and not p["detailed"]:
+        goals.append(("Assumed existing bank loan closure", p["target_close"]))
+    member = p.get("member_budget") or {}
+    if member.get("gold_sip") and member.get("gold_sip_end"):
+        goals.append(("Separate gold contribution ends", member["gold_sip_end"]))
+    if p.get("investment_target") is not None and p.get("investment_target_end"):
+        goals.append(
+            ("Full-surplus investing resumes", e.label(e.month(p["investment_target_end"]) + 1))
+        )
+    if goals:
+        frame([{"Milestone": name, "Month": day} for name, day in goals])
+    target = target_row(rows, p)
+    if p["price"] and target:
+        st.markdown(f"#### Home funding at target · {target['month']}")
+        metrics(
+            [
+                ("Home funds at month open", target["available_at_open"]),
+                ("Required planned cash", target["buyer_cash_due"]),
+                ("Funding gap", target["readiness_gap"]),
+            ]
+        )
+        if not p["buy"] and not p["book"]:
+            st.caption("Home purchase simulation is disabled. The home fund continues compounding.")
+    home_rate = sum(p["mix"][k]["weight"] * p["mix"][k]["rate"] / 100 for k in e.A)
+    wealth_rate = sum(p["mix"][k]["weight"] * p["mix"][k]["rate"] / 100 for k in e.B)
+    with st.expander("Return and budget assumptions"):
+        assumptions = [
+            ("Monthly combined base salary", rupees(p["salary_a"] + p["salary_b"])),
+            ("Home and emergency weighted annual return", f"{home_rate:g}%"),
+            ("Diversified weighted annual return", f"{wealth_rate:g}%"),
+            ("Mid-Cap annual return", f"{p['mid_rate']:g}%"),
+            ("Annual salary increase", f"{p['salary_growth']:g}%"),
+            ("Annual expense increase", f"{p['expense_growth']:g}%"),
+            ("Inflation", f"{p['inflation']:g}%"),
+        ]
+        if p.get("epf"):
+            assumptions.append(("EPF annual reference assumption", f"{p['epf']['rate']:g}%"))
+        if p.get("investment_target") is not None:
+            assumptions.append(("Joint investment target", rupees(p["investment_target"])))
+        frame([{"Assumption": label, "Value": value} for label, value in assumptions])
+        st.caption(
+            "Returns, cash flow and taxes use the saved assumptions. Any modeled market or funding risk remains conditional."
+        )
+
+
 def results(page, p, rows, records, history, tx, snapshots, verified):
     t = target_row(rows, p)
     end = rows[-1]
@@ -2488,11 +2844,16 @@ def render():
     if "saved_message" in st.session_state:
         st.success(st.session_state.pop("saved_message"))
     p = st.session_state["family_plan"]
+    saved_household = rev.get(("scenario", "Household"))
+    summary_plan = saved_household["plan"] if saved_household else p
     verified = rec.projection_inputs(records)
     nav_base = verified["mid_nav_sources"]
     equity_base = verified["equity_sources"]
     nav_ids = set(p.get("mid_nav_ids", []))
     equity_ids = set(p.get("equity_ids", []))
+    if page == 9:
+        nav_ids.update(summary_plan.get("mid_nav_ids", []))
+        equity_ids.update(summary_plan.get("equity_ids", []))
     if page == 11:
         for (kind, _), saved in rev.items():
             if kind == "scenario":
@@ -2524,8 +2885,13 @@ def render():
         "Changes to the plan remain in this session until saved in Scenario Comparison."
     )
     st.subheader(PAGES[page])
+    if page == 9:
+        projection_data_watch(rec.fingerprint([holdings, loans, tx, history, snapshots]))
     if linked_ids and page in projection_pages:
-        if p.get("mid_nav_ids") or p.get("equity_ids") or page == 11:
+        if page == 9:
+            with st.expander("Linked market valuation sources"):
+                linked_market_watch(records, market_base, market_current, nav_ids, equity_ids)
+        elif p.get("mid_nav_ids") or p.get("equity_ids") or page == 11:
             linked_market_watch(records, market_base, market_current, nav_ids, equity_ids)
     if page == 0:
         design.dashboard(records, total, rupees)
@@ -2540,6 +2906,13 @@ def render():
                     args=(idx,),
                     use_container_width=True,
                 )
+        st.button(
+            "1, 10, 15 & 20-year projections",
+            key="jump_projection_summary",
+            on_click=open_page,
+            args=(9,),
+            use_container_width=True,
+        )
     if page == 4:
         st.caption(
             "One household portfolio includes all active reconciled holdings, including family-owned investments. Recorded ownership follows the original statements."
@@ -2694,6 +3067,23 @@ def render():
             number(p, "withdrawal", "Illustrative withdrawal rate (%)", 0.1, 100.0, 0.1)
         elif page == 11:
             comparison(p, verified, rev, records)
+            return
+        elif page == 9:
+            render_projection_summary(
+                summary_plan,
+                verified,
+                records,
+                total,
+                saved_household["revision"] if saved_household else None,
+            )
+            timeline_title = (
+                "Detailed timeline · current working draft"
+                if saved_household and p != summary_plan
+                else "Detailed annual and monthly timeline"
+            )
+            with st.expander(timeline_title):
+                rows = e.project(p, verified)
+                results(page, p, rows, records, history, tx, snapshots, verified)
             return
         rows = e.project(p, verified)
         results(page, p, rows, records, history, tx, snapshots, verified)
