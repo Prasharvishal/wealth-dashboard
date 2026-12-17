@@ -29,6 +29,7 @@ import db
 import vault_engine
 import vault_records
 import vault_market
+import vault_design
 import vault_ui
 import vault_login
 import prices
@@ -52,7 +53,7 @@ import xirr as _xirr_mod
 
 def _freshen_modules():
     reloaded = False
-    for _m in (db, prices, _xirr_mod, returns, fi_engine, _parse_entry_mod, scan_engine, vault_engine, vault_records, vault_market, vault_ui, vault_login):
+    for _m in (db, prices, _xirr_mod, returns, fi_engine, _parse_entry_mod, scan_engine, vault_engine, vault_records, vault_market, vault_design, vault_ui, vault_login):
         try:
             _mt = _os.path.getmtime(_m.__file__)
             _seen = getattr(_m, "__loaded_mtime__", None)
@@ -876,8 +877,7 @@ def check_auth():
             st.error("Household login is not configured. Set a private local passcode.")
             st.stop()
 
-    st.markdown("## 💰 MAVI Vault 2.0")
-    st.caption("Private family wealth · enter the household passcode to continue.")
+    vault_design.login()
     with st.form("login", clear_on_submit=True):
         who = st.selectbox("Who's viewing?", ["Partner A", "Partner B"])
         pwd = st.text_input("Passcode", type="password", max_chars=256)

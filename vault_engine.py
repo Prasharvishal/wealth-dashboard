@@ -456,6 +456,85 @@ def advance_fixed(schedule, p, m):
     return sum(x["value"] for x in schedule), matured, tax, gain
 
 
+def epf_path(plan, opening, months):
+    """Project the two passbooks independently using monthly running balances.
+
+    The opening amount earns interest this month. New credits start earning
+    next month. Accrued interest enters the balance once at the March close.
+    Pension allocations are informational. No ledger writes or salary debits.
+    """
+    cfg = plan.get("epf")
+    if not cfg:
+        return []
+    ids = cfg["ids"]
+    if (
+        not isinstance(ids, list)
+        or len(ids) != 2
+        or any(type(i) is not int or i < 1 for i in ids)
+        or ids[0] == ids[1]
+    ):
+        raise ValueError("Review the two distinct EPF account links.")
+    rate, step = cfg["rate"], cfg["step"]
+    amounts = cfg["monthly"]
+    pension = cfg["pension"]
+    if (
+        not 0 <= rate <= 30
+        or not 0 <= step <= 30
+        or len(amounts) != 2
+        or any(not isfinite(x) or x < 0 for x in [*amounts, pension])
+    ):
+        raise ValueError("Check the EPF rates and contribution amounts.")
+    first = month(plan["start"])
+    start = month(cfg["start"])
+    end = month(cfg["end"]) if cfg.get("end") else None
+    if start < first or (end is not None and end < start):
+        raise ValueError("Check the first and last EPF contribution months.")
+    accounts = opening.get("epf_sources", {})
+    balances = []
+    anchors = []
+    for ref in ids:
+        src = accounts.get(ref)
+        if not src or src["changed"] or not src["active"]:
+            raise ValueError("Review both EPF accounts in Current Assets before projecting.")
+        balances.append(src["value"] if plan["reported"] or src["verified"] else 0.0)
+        anchors.append(month(src["asof"][:7]) if src.get("asof") else first - 1)
+    accrued = [0.0, 0.0]
+    path = []
+    for m in range(first, first + months):
+        paid = interest = 0.0
+        funding = m >= start and (end is None or m <= end)
+        step_factor = (1 + step / 100) ** ((m - start) // 12) if funding else 0.0
+        for j in range(2):
+            if m <= anchors[j]:
+                continue
+            accrued[j] += balances[j] * rate / 1200
+            contribution = round(amounts[j] * step_factor, 2)
+            balances[j] += contribution
+            paid += contribution
+            if m % 12 == 2:
+                credit = float(
+                    Decimal(str(round(accrued[j], 8))).quantize(
+                        Decimal("1"), rounding=ROUND_HALF_UP
+                    )
+                )
+                interest += credit
+                balances[j] += credit
+                accrued[j] = 0.0
+        path.append(
+            dict(
+                month=label(m),
+                epf=sum(balances),
+                epf_a=balances[0],
+                epf_b=balances[1],
+                epf_contribution=paid,
+                epf_interest=interest,
+                epf_accrued=round(sum(accrued), 2),
+                eps=pension if funding and m > anchors[1] else 0.0,
+            )
+        )
+    return path
+
+
 def project(p, opening=None):
     """Opening values are mutually exclusive buckets of reconciled holdings only."""
     validate(p)
@@ -467,6 +546,10 @@ def project(p, opening=None):
     schedules = loan_table(p) if p["detailed"] else []
     bank_debt = sum(loan["balance"] for loan in p["loans"] if loan["include"]) if schedules else 0.0
     receivable = o.get("Chit receivable", 0.0)
+    pf_rows = epf_path(p, o, 12 * p["years"])
+    pf_balance = o.get("EPF", 0.0)
+    if pf_rows:
+        pf_balance = pf_rows[0]["epf"] - pf_rows[0]["epf_contribution"] - pf_rows[0]["epf_interest"]
     deposits = fixed_schedule(p, o)
     fixed = sum(asset["value"] for asset in deposits)
     mid = p["mid"] if p["reported"] else o.get("Mid-Cap", 0.0)
@@ -502,6 +585,7 @@ def project(p, opening=None):
             + receivable
             + mid
             + fixed
+            + pf_balance
             + booked
             + prop
             + refund_due
@@ -515,6 +599,14 @@ def project(p, opening=None):
         m = start + i
         d = label(m)
         opening_net = net()
+        pf = (
+            pf_rows[i]
+            if pf_rows
+            else dict(
+                epf=pf_balance, epf_contribution=0.0, epf_interest=0.0, epf_accrued=0.0, eps=0.0
+            )
+        )
+        pf_balance = pf["epf"]
         f = budget(p, m)
         investing = month(p["invest_start"]) <= m <= month(p["invest_end"])
         if not investing:
@@ -664,8 +756,9 @@ def project(p, opening=None):
                 unfunded=arrears,
                 contribution_a=a,
                 contribution_b=b,
-                contributions=a + b + f["sip"],
-                gains=gains,
+                contributions=a + b + f["sip"] + pf["epf_contribution"],
+                gains=gains + pf["epf_interest"],
+                **{k: v for k, v in pf.items() if k != "month"},
                 investment_tax=taxes,
                 withdrawals=shortfall - missing + early + closing,
                 reserve_draw=draw,
@@ -679,7 +772,13 @@ def project(p, opening=None):
                 cash=cash,
                 other=other,
                 liquid=cash + reserve + accessible,
-                restricted=fixed + home - accessible + booked + refund_due + receivable,
+                restricted=fixed
+                + pf_balance
+                + home
+                - accessible
+                + booked
+                + refund_due
+                + receivable,
                 available_at_open=available_now,
                 reserve_at_open=rows[-1]["reserve"] if rows else o.get("Emergency", 0.0),
                 fees_and_taxes=taxes + side_tax + fees + f["charges"] + (costs if closing else 0.0),

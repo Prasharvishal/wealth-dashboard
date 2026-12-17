@@ -18,6 +18,7 @@ ROLES = (
     "Mid-Cap",
     "Fixed",
     "Chit receivable",
+    "EPF",
     "Separate trading",
 )
 SCHEMA = """CREATE TABLE IF NOT EXISTS vault_revisions (
@@ -131,6 +132,8 @@ def fingerprint(row):
 
 
 def role_for(r):
+    if r["asset_type"] == "epf":
+        return "EPF"
     name = r["asset_name"].lower().replace("-", "").replace(" ", "")
     if "midcap" in name and r["asset_type"] in ("mf", "mutual_fund", "manual"):
         return "Mid-Cap"
@@ -249,6 +252,17 @@ def totals(records, verified=True):
 def projection_inputs(records):
     """Resolve links against the live ledger without counting the rows as extra assets."""
     result = totals(records)
+    result["epf_sources"] = {
+        r["id"]: dict(
+            value=r["value"],
+            asof=r["asof"],
+            verified=r["status"] == "Verified",
+            active=r["life"] == "Active" and r["role"] == "EPF",
+            changed="Source changed" in r["review"],
+        )
+        for r in records
+        if r["kind"] == "holding" and r.get("category") == "epf"
+    }
     result["fixed_sources"] = {
         r["id"]: dict(
             value=r["value"],

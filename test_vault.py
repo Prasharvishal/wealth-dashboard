@@ -157,6 +157,89 @@ class Model(unittest.TestCase):
         self.assertAlmostEqual(rows[2]["chit_receivable"], 0)
         self.assertAlmostEqual(sum(r["payout"] for r in rows), 100)
 
+    def retirement(self):
+        cfg = dict(
+            ids=[1, 2],
+            start="2027-01",
+            end="",
+            monthly=[100.0, 200.0],
+            pension=25.0,
+            rate=12.0,
+            step=0.0,
+        )
+        rows = [
+            dict(
+                id=i,
+                kind="holding",
+                category="epf",
+                life="Active",
+                status="Verified",
+                role="EPF",
+                asof="2026-12-08",
+                value=i * 1000,
+                review="",
+                row={},
+                meta={},
+            )
+            for i in (1, 2)
+        ]
+        return dict(self.p, epf=cfg), rec.projection_inputs(rows)
+
+    def test_epf_excludes_pension_and_liquid_funds(self):
+        p, o = self.retirement()
+        rows = e.project(p, o)
+        self.assertEqual(o["EPF"], 3000)
+        self.assertEqual(rows[0]["opening"], 3000)
+        self.assertEqual(rows[0]["eps"], 25)
+        self.assertEqual(rows[0]["contributions"], 300)
+        self.assertEqual(rows[0]["epf"], 3300)
+        for row in rows:
+            self.assertEqual(row["net"], row["epf"])
+            self.assertEqual(row["restricted"], row["epf"])
+            self.assertTrue(row["liquid"] == row["free"] == row["available_at_open"] == 0)
+        self.assertEqual(e.project(self.p, o)[-1]["net"], 3000)
+
+    def test_epf_monthly_basis_annual_credit(self):
+        import vault_ui
+
+        p, o = self.retirement()
+        r = e.project(p, o)
+        self.assertEqual([x["epf_accrued"] for x in r[:3]], [30, 63, 0])
+        self.assertEqual([x["epf_interest"] for x in r[:4]], [0, 0, 99, 0])
+        self.assertEqual(r[2]["epf"], 3999)
+        self.assertEqual(r[3]["epf_accrued"], 39.99)
+        year = vault_ui.annual(r)[0]
+        self.assertEqual(year["epf"], 6699)
+        self.assertEqual(year["epf_contribution"], 3600)
+        self.assertEqual(year["epf_interest"], 99)
+        self.assertEqual(year["eps"], 300)
+
+    def test_epf_anchor_and_stop(self):
+        p, o = self.retirement()
+        o["epf_sources"][1]["asof"] = "2027-02-16"
+        p["epf"].update(step=10.0, rate=0.0, end="2028-01")
+        rows = e.project(p, o)
+        self.assertEqual([x["epf_contribution"] for x in rows[:3]], [200, 200, 300])
+        self.assertEqual(rows[12]["epf_contribution"], 330)
+        self.assertEqual(rows[13]["epf_contribution"], 0)
+        self.assertEqual(rows[13]["eps"], 0)
+        self.assertEqual(rows[-1]["epf"], 6730)
+
+    def test_epf_link_safety(self):
+        p, o = self.retirement()
+        for invalid in (
+            dict(ids=[1, 1]),
+            dict(ids=[1, 3]),
+            dict(rate=-1),
+            dict(monthly=[-1, 2]),
+            dict(end="2026-12"),
+        ):
+            with self.assertRaises(ValueError):
+                e.project(dict(p, epf={**p["epf"], **invalid}), o)
+        o["epf_sources"][1]["changed"] = True
+        with self.assertRaises(ValueError):
+            e.project(p, o)
+
     def linked(self):
         p = dict(self.p, fixed_ids=[1, 2, 3], fixed=999, proceeds=888, maturity="2027-01")
         rows = []
@@ -422,6 +505,47 @@ class Storage(unittest.TestCase):
                 app.run()
                 self.assertTrue(app.error)
                 self.assertFalse(app.metric or app.exception)
+
+    def test_passbook_confirmation_preserves_transactions(self):
+        from datetime import date
+        from streamlit.testing.v1 import AppTest
+        import vault_ui
+
+        for label in ("One", "Two"):
+            db.add_holding(label, "Other", "epf", "", 1, 85, "2024-01-01", 100)
+        rows = [r for r in self.current() if r["category"] == "epf"]
+        cfg = dict(
+            ids=[r["id"] for r in rows],
+            start="2027-01",
+            end="",
+            monthly=[80.0, 40.0],
+            pension=4.0,
+            rate=7.0,
+            step=0.0,
+        )
+        app = AppTest.from_file(str(HERE / "app.py"), default_timeout=30)
+        app.session_state["vault_v2_authed"] = True
+        app.session_state["vault_page"] = vault_ui.PAGES[13]
+        app.session_state["family_plan"] = dict(e.defaults(), epf=cfg, reported=True)
+        app.run()
+        self.assertFalse(app.exception or app.error)
+
+        def submit():
+            next(b for b in app.button if b.label == "Confirm passbook update").click().run()
+
+        next(w for w in app.number_input if w.label.startswith("New full")).set_value(250.0)
+        next(w for w in app.date_input if w.label == "Statement date").set_value(date(2025, 3, 1))
+        submit()
+        self.assertTrue(app.error)
+        self.assertFalse(rec.snapshot()[3])
+        next(w for w in app.checkbox if "passbook" in w.label).check()
+        submit()
+        self.assertFalse(app.error or app.exception)
+        changed = [r for r in self.current() if r["category"] == "epf"]
+        self.assertEqual([r["value"] for r in changed], [250, 100])
+        self.assertEqual(changed[0]["row"]["buy_price"], 85)
+        self.assertEqual(len(db.get_transactions()), 1)
+        self.assertEqual(len(rec.snapshot()[3]), 1)
 
     def test_reconciliation_ui(self):
         from streamlit.testing.v1 import AppTest

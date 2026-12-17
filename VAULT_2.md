@@ -146,6 +146,29 @@ display a reference NAV only until the unit balance is confirmed.
 
 ## Changes and migration
 
+**Retirement and statements** adds a fourteenth screen, EPF & Retirement.
+The dashboard displays recorded balances. Portfolio Analytics separates
+dated broker costs and values from current price estimates. A missing
+fund unit count stays unknown. No automatic trade or SIP is inferred.
+
+A household plan can link two existing EPF accounts with separate monthly
+credits, an optional stop month and an annual step. The separate EPS figure
+does not earn interest or reduce take-home pay. Use the full balance for
+each person in Update a passbook balance. Confirm the date and amount to
+save a revision. The calculator has no EPFO login or automatic statement
+feed. It advances estimates through the last completed month when opened.
+The latest statement is the planning baseline. Each account skips projected
+deposits and interest through its statement month. This is a projection,
+not a reconstruction of earlier passbooks.
+
+The model accrues interest on monthly opening balances and credits it each
+March, rounded per person. It omits earlier unposted interest. The rate is
+an editable assumption. Locked savings count once in projected wealth and
+remain outside available cash, home funding and the early retirement
+crossing test. Plans without links retain verified EPF at a flat value.
+The growth, member, target and rotatable 3D views use the same calculation.
+The table provides a comparison on devices without WebGL.
+
 **2.0 · December 2026** adds the 13 household screens, reconciliation, verified
 history, simulation, stress tests, exports and revision history. Classic tools
 and Exam remain separately accessible. Login now precedes financial reads.

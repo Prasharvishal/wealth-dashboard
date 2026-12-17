@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import date
+from html import escape
 import json
 import math
 from pathlib import Path
@@ -11,6 +12,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import db
+import vault_design as design
 import vault_engine as e
 import vault_records as rec
 import vault_market as market
@@ -30,8 +32,9 @@ PAGES = (
     "Long-Term Wealth and FIRE",
     "Scenario Comparison",
     "Financial Reports and Audit History",
+    "EPF & Retirement",
 )
-COLORS = ["#63d4bc", "#edc56a", "#87afff", "#ea9282", "#b79ae9", "#7fc9d7", "#deaf91"]
+COLORS = design.COLORS
 PROFILE = Path(__file__).parent / ".streamlit" / "vault-plan.json"
 
 
@@ -63,15 +66,18 @@ def frame(rows, height=None):
 
 
 def chart(fig, height=330):
+    fig.update_xaxes(gridcolor="#22344b", zerolinecolor="#455c77", automargin=True)
+    fig.update_yaxes(gridcolor="#283950", zerolinecolor="#455c77", automargin=True)
     fig.update_layout(
         colorway=COLORS,
-        margin=dict(l=5, r=8, t=20, b=5),
+        margin=dict(l=16, r=24, t=28, b=18),
         height=height,
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         hovermode="x unified",
         legend=dict(orientation="h", y=-0.18),
-        font=dict(size=12),
+        font=dict(size=12, color="#c2d2e8"),
+        hoverlabel=dict(bgcolor="#192a43", font_color="#f1f8ff", bordercolor="#43637f"),
     )
     st.plotly_chart(fig, use_container_width=True, theme=None, config={"displayModeBar": False})
 
@@ -279,6 +285,9 @@ def market_panel(records, total, page):
         for m in marks
     ):
         st.warning("Some prices are older or unavailable. Check the dates and sources below.")
+    if page == 0:
+        st.caption("See Portfolio Analytics for holdings, fund units, pricing sources and returns.")
+        return
     for item, mark in zip(active, marks):
         meta = item["meta"]
         if not meta.get("positions"):
@@ -483,11 +492,13 @@ def review(records, tx, revisions, p):
             and r["quantity"] == 1
             and (meta.get("positions") or not r.get("ticker"))
         )
+        if item["category"] == "epf":
+            descriptions["manual_price"] = "Full passbook balance (₹)"
         if aggregate:
             descriptions["manual_price"] = "Stored combined value (₹)"
         for field in rec.FIELDS[kind]:
             if field in ("asset_name", "maturity_provenance") or (
-                aggregate and field == "quantity"
+                (aggregate or item["category"] == "epf") and field == "quantity"
             ):
                 continue
             value = r.get(field)
@@ -513,7 +524,9 @@ def review(records, tx, revisions, p):
                 )
             if value != r[field]:
                 fields[field] = value
-        extra = {}
+        extra = {k: meta[k] for k in ("broker_snapshot",) if k in meta}
+        if "passbook" in meta and not fields and asof and asof.isoformat() == item["asof"]:
+            extra["passbook"] = meta["passbook"]
         fund_ok = not aggregate or fund_fields(item, extra)
         if asset:
             for k, title in (
@@ -560,6 +573,8 @@ def review(records, tx, revisions, p):
                 st.error(
                     "Keep active certificates restricted with a maturity date and any linked lien."
                 )
+            elif asset and ((role == "EPF") != (item["category"] == "epf")):
+                st.error("Keep provident fund balances in the EPF category.")
             elif not fund_ok:
                 st.error("Provide positive balances for each plan and their statement date.")
             elif any(
@@ -1270,6 +1285,9 @@ def annual(rows):
         "contribution_a",
         "contribution_b",
         "contributions",
+        "epf_contribution",
+        "epf_interest",
+        "eps",
         "gains",
         "withdrawals",
         "investment_tax",
@@ -1289,6 +1307,8 @@ def annual(rows):
         "debt",
         "liquid",
         "restricted",
+        "epf",
+        "epf_accrued",
         "home",
         "reserve",
         "diversified",
@@ -1329,6 +1349,22 @@ def download(name, rows):
 def results(page, p, rows, records, history, tx, snapshots, verified):
     t = target_row(rows, p)
     end = rows[-1]
+    if page == 0:
+        show = rows
+        lines(
+            show,
+            dict(
+                home="Home", reserve="Emergency", diversified="Long term", mid="Mid-Cap", epf="EPF"
+            ),
+        )
+        metrics(
+            [
+                ("End wealth*", end["net"]),
+                ("Today's rupees*", end["real"]),
+                ("Accessible", end["liquid"]),
+                ("EPF included", end["epf"]),
+            ]
+        )
     if not p["detailed"]:
         st.caption(
             "∗ Partial net worth · combined mode deducts EMIs as cash expenses. Bank principal is excluded until individual schedules are enabled."
@@ -1391,18 +1427,13 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
         else:
             st.info("Cash requirement covered in the simulation. Financing still needs approval.")
     if page == 0:
-        show = rows[:48]
-        lines(show, dict(home="Home", reserve="Emergency", diversified="Long term", mid="Mid-Cap"))
-        metrics(
-            [
-                ("End wealth*", end["net"]),
-                ("Today's rupees*", end["real"]),
-                ("Accessible", end["liquid"]),
-            ]
-        )
+        return
     elif page == 2:
         idx = st.select_slider("Budget month", options=[r["month"] for r in rows])
         r = next(x for x in rows if x["month"] == idx)
+        st.caption(
+            f"Payroll EPF {rupees(r['epf_contribution'])} · EPS {rupees(r['eps'])} separately. Both are outside the take-home budget."
+        )
         amounts = [
             r["salary"],
             r["net_side"],
@@ -1461,6 +1492,8 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                         "personal",
                         "salary_surplus",
                         "input_sip",
+                        "epf_contribution",
+                        "eps",
                         "contribution_a",
                         "contribution_b",
                         "deficit",
@@ -1478,6 +1511,7 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                 diversified="Diversified",
                 mid="Mid-Cap",
                 fixed="Fixed",
+                epf="EPF",
             ),
         )
         st.caption("Projected balances by instrument at the end of the selected horizon.")
@@ -1495,7 +1529,11 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                     go.Pie(
                         labels=[r["category"] for r in active],
                         values=[r["value"] for r in active],
-                        hole=0.62,
+                        hole=0.64,
+                        marker=dict(colors=COLORS, line=dict(color="#0f1929", width=3)),
+                        textinfo="none",
+                        sort=False,
+                        hovertemplate="%{label} · %{percent}<br>₹%{value:,.2f}<extra></extra>",
                     )
                 )
             )
@@ -1597,6 +1635,7 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                 real="Real*",
                 liquid="Available",
                 restricted="Restricted",
+                epf="EPF within restricted",
                 debt="Known debt",
             ),
         )
@@ -1619,7 +1658,12 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                 ),
             ]
         )
-        lines(rows, dict(fire="FIRE assets", real="Real net*"))
+        for i, r in enumerate(rows):
+            r["retirement"] = r["fire"] + r["epf"] / (1 + p["inflation"] / 100) ** ((i + 1) / 12)
+        st.caption(
+            "The retirement line adds inflation-adjusted EPF. Locked EPF stays outside the FIRE crossing test."
+        )
+        lines(rows, dict(fire="FIRE assets", retirement="With EPF", real="Real net*"))
     elif page == 12:
         st.caption(
             "Private exports include sensitive household data. Keep them offline. Amounts are INR. Stocks are closing balances, cash flows are monthly totals."
@@ -1639,25 +1683,396 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
             )
             st.json(json.loads(row["body"]), expanded=False)
         st.caption(
-            "A month opens with the previous close. Positive surplus is allocated after the SIP, deficits use available cash, and uncovered amounts carry forward. Effective rates compound monthly. Property and debt are recorded separately. See the annual and monthly files for every component."
+            "A month opens with the previous close. Positive surplus is allocated after the SIP, deficits use available cash, and uncovered amounts carry forward. Portfolio rates compound monthly. EPF uses monthly accrual with a March credit. Property and debt are recorded separately. See the annual and monthly files for every component."
         )
         frame(annual(rows))
 
 
-def render():
-    st.markdown(
-        """<style>
-    .block-container{padding-top:3.4rem}
-    .vault-brand{font-size:.82rem;letter-spacing:.22em;color:#edc56a;font-weight:650}
-    @media(max-width:680px){
-      .block-container{padding:3.3rem 1rem 3rem}
-      div[data-testid=stMetricValue]{font-size:1.42rem}
-      div[data-testid=stMetric]{padding:10px 14px}
-      h2{font-size:1.5rem}
-    }</style><div class="vault-brand">MAVI &nbsp; / &nbsp; VAULT &nbsp; 2.0</div>""",
-        unsafe_allow_html=True,
+def open_page(page):
+    st.session_state["vault_page"] = PAGES[page]
+
+
+def broker_view(records):
+    positions = []
+    for item in records:
+        saved = item["meta"].get("broker_snapshot")
+        if not saved or item["life"] != "Active" or item["role"] == "Separate trading":
+            continue
+        positions.append(
+            dict(
+                Holding=item["name"],
+                Group="Funds" if item["category"] in market.FUNDS else "Stocks & ETFs",
+                Date=saved["asof"],
+                Units=saved["units"],
+                Invested=saved["invested"],
+                Value=saved["value"],
+                Change=round(saved["value"] - saved["invested"], 2),
+            )
+        )
+    if not positions:
+        return
+    st.markdown("#### Broker statements")
+    st.caption(
+        "Dated holdings with a saved broker statement. These amounts are already included in the ledger. The price feed is shown separately."
     )
-    page = PAGES.index(st.selectbox("Workspace", PAGES, key="vault_page"))
+    tiles = []
+    for group in ("Funds", "Stocks & ETFs", "Combined"):
+        group_rows = [r for r in positions if group == "Combined" or r["Group"] == group]
+        if not group_rows:
+            continue
+        invested = sum(r["Invested"] for r in group_rows)
+        mark = sum(r["Value"] for r in group_rows)
+        tiles.append(
+            (
+                group,
+                rupees(mark),
+                f"{rupees(invested)} invested · {rupees(mark - invested)} change",
+                None,
+            )
+        )
+    design.tiles(tiles)
+    changes = go.Figure(
+        go.Bar(
+            x=[r["Change"] for r in positions],
+            y=[r["Holding"] for r in positions],
+            orientation="h",
+            marker_color=[COLORS[0] if r["Change"] >= 0 else COLORS[4] for r in positions],
+            customdata=[[r["Invested"], r["Value"]] for r in positions],
+            hovertemplate="%{y}<br>Cost ₹%{customdata[0]:,.2f}<br>Statement ₹%{customdata[1]:,.2f}<br>Change ₹%{x:,.2f}<extra></extra>",
+        )
+    )
+    changes.update_yaxes(visible=False)
+    for r in positions:
+        changes.add_annotation(
+            x=0,
+            xref="paper",
+            y=r["Holding"],
+            yshift=17,
+            showarrow=False,
+            font=dict(size=11, color="#c5d5ec"),
+            xanchor="left",
+            text=escape(r["Holding"]),
+        )
+    changes.update_layout(bargap=0.72)
+    changes.update_xaxes(tickprefix="₹", nticks=5)
+    st.caption("Change from invested amount · Statement values in INR")
+    chart(changes, max(260, 52 * len(positions) + 60))
+    frame(positions)
+    if any(r["Units"] is None for r in positions):
+        st.caption(
+            "A blank unit count means only the statement value is known. Enter the full units in Current Assets to enable NAV-based valuation."
+        )
+
+
+def passbook_update(accounts):
+    with st.expander("Update a passbook balance"):
+        r = accounts[st.selectbox("EPF account", [0, 1], format_func=lambda i: accounts[i]["name"])]
+        raw, meta = r["row"], r["meta"]
+        if (
+            r["life"] != "Active"
+            or raw["quantity"] != 1
+            or r["role"] != "EPF"
+            or "Source changed" in r["review"]
+        ):
+            st.warning("Resolve this account in Current Assets before updating its passbook.")
+            return
+        st.caption(
+            "Enter the full balance across all memberships, excluding pension. This replaces the stored balance and keeps the original cost and history."
+        )
+        with st.form(f"epf_statement_{r['id']}_{meta.get('revision', 0)}_{rec.fingerprint(raw)}"):
+            balance = st.number_input(
+                "New full EPF balance (₹)", min_value=0.0, value=None, format="%.2f"
+            )
+            asof = st.date_input("Statement date", value=None, max_value=date.today())
+            confirm = st.checkbox("I checked the date and full balance against the passbook.")
+            if st.form_submit_button("Confirm passbook update"):
+                if not confirm or not asof or balance is None or asof.isoformat() < r["asof"]:
+                    st.error("Confirm a balance and a date on or after the current statement.")
+                elif asof.isoformat() == r["asof"] and balance == r["value"]:
+                    st.info("This balance and date are already recorded.")
+                else:
+                    updated = {
+                        k: v
+                        for k, v in meta.items()
+                        if k not in ("before", "after", "source", "revision", "passbook")
+                    }
+                    updated.update(
+                        status="Verified",
+                        life="Active",
+                        role="EPF",
+                        asof=asof.isoformat(),
+                        notes="Household checked full EPF passbook balance excluding EPS.",
+                    )
+                    save(
+                        "holding",
+                        r["id"],
+                        updated,
+                        meta.get("revision", 0),
+                        original=raw,
+                        changes={"manual_price": round(balance, 2)},
+                    )
+
+
+def retirement_model(p, opening):
+    cfg = p["epf"]
+    years = list(range(1, 31))
+    rates = sorted({max(0, min(30, cfg["rate"] + delta * 0.5)) for delta in range(-6, 7)})
+    z = []
+    for rate in rates:
+        variant = {**p, "epf": {**cfg, "rate": rate}}
+        path = e.epf_path(variant, opening, 360)
+        z.append([path[12 * y - 1]["epf"] / 1e5 for y in years])
+    height = z[rates.index(cfg["rate"])][p["years"] - 1]
+    fig = go.Figure(
+        go.Surface(
+            x=years,
+            y=rates,
+            z=z,
+            showscale=False,
+            colorscale=[[0, "#253c72"], [0.28, "#677ceb"], [0.6, "#4cdaca"], [1, "#f8de98"]],
+            hovertemplate="Year %{x} · %{y:.2f}%<br>₹%{z:.2f} lakh<extra></extra>",
+        )
+    )
+    fig.add_scatter3d(
+        x=[p["years"]],
+        y=[cfg["rate"]],
+        z=[height],
+        mode="markers",
+        marker=dict(size=6, color="#fff9e9", line=dict(width=2, color="#19334f")),
+        hovertemplate="Your plan · ₹%{z:.2f} lakh<extra></extra>",
+        showlegend=False,
+    )
+    axis = dict(
+        gridcolor="#344762",
+        backgroundcolor="#101c2e",
+        showbackground=True,
+        zeroline=False,
+        showspikes=False,
+    )
+    fig.update_layout(
+        paper_bgcolor="#0f1929",
+        height=420,
+        margin=dict(l=0, r=0, b=0, t=10),
+        font=dict(size=11, color="#cddcf3"),
+        uirevision="retirement",
+        scene=dict(
+            xaxis=dict(**axis, title="Years"),
+            yaxis=dict(**axis, title="Rate %"),
+            zaxis=dict(**axis, title="", ticksuffix="L"),
+            camera=dict(eye=dict(x=1.96, y=-2.06, z=1.35)),
+            aspectratio=dict(x=1.25, y=1, z=0.92),
+        ),
+    )
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
+        theme=None,
+        config={"displaylogo": False, "scrollZoom": False},
+    )
+    with st.expander("Rate comparison table · ₹ lakh"):
+        frame(
+            [
+                {
+                    "Rate (%)": rate,
+                    **{f"Year {y}": round(values[y - 1], 2) for y in (1, 5, 10, 15, 20, 25, 30)},
+                }
+                for rate, values in zip(rates, z)
+            ]
+        )
+
+
+def retirement(p, records, opening):
+    cfg = p.get("epf")
+    if not cfg:
+        st.info(
+            "This scenario has no EPF contribution schedule. Verified balances stay flat. Load a linked household plan in Scenario Comparison."
+        )
+        frame(
+            [
+                {"Account": r["name"], "Balance": r["value"], "Date": r["asof"]}
+                for r in records
+                if r["category"] == "epf" and r["life"] == "Active"
+            ]
+        )
+        return
+    names = p.get("members", ["Partner A", "Partner B"])
+    linked = {r["id"]: r for r in records if r["kind"] == "holding" and r["category"] == "epf"}
+    if any(i not in linked for i in cfg["ids"]):
+        st.warning("Review the EPF account links in Current Assets.")
+        return
+    accounts = [linked[i] for i in cfg["ids"]]
+    opening_total = sum(r["value"] for r in accounts)
+    design.hero(
+        "Passbook balance",
+        rupees(opening_total),
+        "EPF savings · Pension excluded",
+        [(names[i], rupees(r["value"])) for i, r in enumerate(accounts)],
+        {names[i]: r["value"] for i, r in enumerate(accounts)},
+        rupees,
+    )
+    st.caption(
+        " · ".join(
+            f"{names[i]} as of {r['asof'] or 'date pending'}" for i, r in enumerate(accounts)
+        )
+    )
+    with st.expander("Passbook details and monthly updates"):
+        for r in accounts:
+            ev = r["meta"].get("passbook")
+            st.write(r["name"], " · ", rupees(r["value"]))
+            if ev:
+                if "members" in ev:
+                    st.caption(
+                        "Member balances included once · " + " + ".join(map(rupees, ev["members"]))
+                    )
+                else:
+                    st.caption(
+                        f"Employee {rupees(ev['employee'])} · Employer {rupees(ev['employer'])}"
+                    )
+                st.caption(
+                    f"Latest visible credit {ev['latest']} for {ev['wage']} · Employee {rupees(ev['last_employee'])} + employer {rupees(ev['last_employer'])} · EPS separate {rupees(ev['last_eps'])}"
+                )
+        st.caption(
+            "Each new statement replaces one starting balance. The calculator skips that member’s projected deposits through the statement month. Earlier periods use the latest balance as a planning baseline."
+        )
+    passbook_update(accounts)
+    if any(r["status"] != "Verified" for r in accounts):
+        st.warning(
+            "Check these statements in Current Assets. Verified-only forecasts skip unverified opening balances."
+        )
+    st.markdown("#### EPF projection")
+    st.caption(
+        "Try changes here. The dashboard, timeline and retirement charts use the same draft. Save it in Scenario Comparison to keep it."
+    )
+    cols = st.columns(2)
+    for i, col in enumerate(cols):
+        cfg["monthly"][i] = col.number_input(
+            f"{names[i]} · monthly EPF (₹)",
+            value=float(cfg["monthly"][i]),
+            min_value=0.0,
+            step=500.0,
+            key=key(f"pf_amount_{i}"),
+        )
+    a, b = st.columns(2)
+    number(cfg, "rate", "Annual interest assumption (%)", 0.0, 30.0, 0.25, a, "pf_")
+    number(cfg, "step", "Yearly increase in deposits (%)", 0.0, 30.0, 0.5, b, "pf_")
+    with st.expander("Pension and contribution dates"):
+        number(
+            cfg, "pension", f"{names[1]} · separate monthly EPS (₹)", 0.0, None, 100.0, prefix="pf_"
+        )
+        when(cfg, "start", "First contribution month", prefix="pf_")
+        when(cfg, "end", "Final contribution month (optional)", prefix="pf_", optional=True)
+        st.caption(
+            "Blank end date assumes contributions throughout the projection. With a stop date, the calculator still models interest after deposits stop."
+        )
+    p["years"] = st.slider("Projection years", 1, 30, int(p["years"]), key=key("pf_years"))
+    path = e.epf_path(p, opening, 12 * p["years"])
+    amount = sum(cfg["monthly"])
+    st.caption(
+        f"From {cfg['start']} · {rupees(amount)} monthly EPF + {rupees(cfg['pension'])} separate EPS. {names[0]}’s full monthly contribution is assumed to go to EPF. Take-home pay is unchanged."
+    )
+    completed = e.month(market.today().isoformat()[:7]) - e.month(p["start"])
+    if 0 < completed <= 360:
+        current = e.epf_path(p, opening, completed)[-1]
+        st.info(
+            f"Estimated through {current['month']} · {rupees(current['epf'])} in EPF. This estimate advances each completed month. Confirm actual credits with your passbooks."
+        )
+    else:
+        st.caption(
+            "The monthly estimate advances after each completed plan month. Passbook balances update only after reconciliation."
+        )
+    paid = interest = 0.0
+    for row in path:
+        paid += row["epf_contribution"]
+        interest += row["epf_interest"]
+        row["capital"] = row["epf"] - interest
+        row["credited"] = interest
+    end = path[-1]
+    total = end["epf"]
+    design.tiles(
+        [
+            (f"EPF · {end['month']}", money(total), rupees(total), None),
+            (
+                "New contributions",
+                money(paid),
+                f"{len(path)} months modelled",
+                paid / total if total else 0,
+            ),
+            (
+                "Interest credited",
+                money(interest),
+                f"{rupees(end['epf_accrued'])} pending",
+                interest / total if total else 0,
+            ),
+        ]
+    )
+    st.caption(
+        "Interest accrues on each monthly opening balance and compounds at the March year-end. The estimate starts in January 2027. It omits earlier unposted interest, EPS, withdrawals and tax. Future rates can change."
+    )
+    view = st.radio(
+        "Chart view",
+        ["Growth", "By member", "3D comparison"],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="epf_chart",
+    )
+    if view == "Growth":
+        fig = go.Figure()
+        for field, name, color in [
+            ("capital", "Opening + deposits", COLORS[1]),
+            ("credited", "Interest", COLORS[0]),
+        ]:
+            fig.add_scatter(
+                x=[r["month"] for r in path],
+                y=[r[field] for r in path],
+                line=dict(width=2, color=color),
+                stackgroup="savings",
+                name=name,
+                hovertemplate="₹%{y:,.2f}",
+            )
+        chart(fig)
+    elif view == "By member":
+        lines(path, dict(epf_a=names[0], epf_b=names[1], epf="Together"))
+    else:
+        st.caption(
+            "Drag to rotate. The white point marks your draft. Height shows EPF in ₹ lakh across 30 years and different rates."
+        )
+        retirement_model(p, opening)
+    with st.expander("When would EPF reach my target?"):
+        target = st.number_input(
+            "Target EPF balance (₹)", min_value=1.0, value=None, step=100000.0, key=key("epf_goal")
+        )
+        if target:
+            crossing = next((r["month"] for r in path if r["epf"] >= target), None)
+            if opening_total >= target and all(r["status"] == "Verified" for r in accounts):
+                st.success("The latest balances already cover this target.")
+            elif crossing:
+                st.success(f"First projected month at or above {money(target)} · {crossing}")
+            else:
+                st.caption(f"Projected gap in {end['month']} · {rupees(target - total)}")
+            progress("Projected coverage", total, target)
+    st.markdown("#### Monthly projection")
+    ledger = [
+        {
+            "Month": r["month"],
+            "EPF deposit": r["epf_contribution"],
+            "Interest credited": r["epf_interest"],
+            "Closing EPF": r["epf"],
+            names[0] + " EPF": r["epf_a"],
+            names[1] + " EPF": r["epf_b"],
+            "Pending interest": r["epf_accrued"],
+            "EPS excluded": r["eps"],
+        }
+        for r in path
+    ]
+    frame(ledger, height=335)
+    download("epf-projection", ledger)
+
+
+def render():
+    design.header()
+    page = PAGES.index(
+        st.selectbox("Workspace", PAGES, key="vault_page", label_visibility="collapsed")
+    )
     if st.session_state.get("last_page") != page:
         st.session_state["tables"] = {}
         st.session_state["last_page"] = page
@@ -1686,23 +2101,44 @@ def render():
         "Changes to the plan remain in this session until saved in Scenario Comparison."
     )
     st.subheader(PAGES[page])
+    if page == 0:
+        design.dashboard(records, total, rupees)
+        with st.container():
+            for col, idx, title in zip(
+                st.columns(3), (13, 4, 3), ("EPF", "Portfolio", "Investments")
+            ):
+                col.button(
+                    title,
+                    key=f"jump_{idx}",
+                    on_click=open_page,
+                    args=(idx,),
+                    use_container_width=True,
+                )
+    if page == 4:
+        broker_view(records)
     if page in (0, 1, 4):
         verified_count = sum(r["life"] == "Active" and r["status"] == "Verified" for r in records)
         accessible = sum(verified.get(k, 0.0) for k in ("Cash", "Emergency", "Home"))
-        st.caption("CURRENT   /   Stored marks · excludes closed holdings and separate trading")
-        metrics(
-            [
-                ("Recorded assets", total["assets"]),
-                ("Recorded debt", total["Loan"] + total["Personal loan"]),
-                ("Recorded net", total["net"]),
-                ("Verified accessible", accessible if verified_count else "Pending"),
-            ]
-        )
+        if page != 0:
+            st.caption("CURRENT   /   Stored marks · excludes closed holdings and separate trading")
+            metrics(
+                [
+                    ("Recorded assets", total["assets"]),
+                    ("Recorded debt", total["Loan"] + total["Personal loan"]),
+                    ("Recorded net", total["net"]),
+                    ("Verified accessible", accessible if verified_count else "Pending"),
+                ]
+            )
+        else:
+            st.caption(
+                f"Verified accessible · {money(accessible) if verified_count else 'pending'} · Closed assets and separate trading excluded"
+            )
         subtotal = money(verified["net"]) if verified_count else "pending"
         st.caption(
             f"{pending} active records to verify · Verified net subtotal {subtotal}. Reported commitments are excluded until recorded."
         )
-        market_panel(records, total, page)
+        if page != 0:
+            market_panel(records, total, page)
         mid = [r for r in records if r["role"] == "Mid-Cap" and r["life"] == "Active"]
         if (
             mid
@@ -1728,33 +2164,37 @@ def render():
             > 0.01
         ):
             st.warning(
-                "Recorded EMIs differ from the combined budget. Reconcile loan statements in Current Assets."
+                f"Budgeted EMI {rupees(p['emi'])} differs from the loan records. Check the statements in Current Assets."
             )
         if page == 1:
             review(records, tx, rev, p)
             return
     if page == 0:
-        st.divider()
-        st.caption("PROJECTED   /   Family plan · INR")
+        st.markdown("#### Wealth projection")
         p["years"] = st.slider("Years from January 2027", 1, 30, int(p["years"]), key=key("years"))
-    if page != 4:
-        if p["reported"]:
+    if page not in (4, 13):
+        with st.expander("Projection assumptions and coverage"):
+            if p.get("epf"):
+                st.caption(
+                    "EPF is included once in restricted wealth. Pension and pending interest stay outside projected assets."
+                )
+            if p["reported"]:
+                st.caption(
+                    "User Reported · salary total and Mid-Cap mark. Estimated · salary split, costs and fixed income. Pending Verification · loan closure and chit terms."
+                )
             st.caption(
-                "User Reported · salary total and Mid-Cap mark. Estimated · salary split, costs and fixed income. Pending Verification · loan closure and chit terms."
+                "Projected · "
+                + (
+                    "reported Mid-Cap and fixed starting values replace those ledger roles"
+                    if p["reported"]
+                    else "verified opening balances only"
+                )
+                + ". Other unverified assets are excluded. Values can fall."
             )
-        st.caption(
-            "Projected · "
-            + (
-                "reported Mid-Cap and fixed starting values replace those ledger roles"
-                if p["reported"]
-                else "verified opening balances only"
-            )
-            + ". Other unverified assets are excluded. Values can fall."
-        )
-        if p.get("fixed_ids") and p["reported"] and page in (0, 9, 12):
-            st.caption(
-                "Fixed income uses individual certificate dates and stored values. Restricted proceeds are excluded from home and emergency funding."
-            )
+            if p.get("fixed_ids") and p["reported"] and page in (0, 9, 12):
+                st.caption(
+                    "Fixed income uses individual certificate dates and stored values. Restricted proceeds are excluded from home and emergency funding."
+                )
         if p["detailed"] and any(
             loan.get("source_id")
             and loan["include"]
@@ -1775,6 +2215,9 @@ def render():
         if p["release"] and not p["detailed"]:
             st.caption("Assumed loan release after " + p["target_close"] + " · unverified")
     try:
+        if page == 13:
+            retirement(p, records, verified)
+            return
         if page == 2:
             salary(p)
         elif page == 3:
@@ -1798,6 +2241,8 @@ def render():
             return
         rows = e.project(p, verified)
         results(page, p, rows, records, history, tx, snapshots, verified)
+        if page == 0:
+            market_panel(records, total, page)
     except (ValueError, TypeError, OverflowError, KeyError) as ex:
         msg = str(ex) if isinstance(ex, ValueError) and ex.__traceback__ else ""
         st.error(
