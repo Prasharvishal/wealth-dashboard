@@ -664,6 +664,20 @@ def salary(p):
             charges="Other charges",
         ),
     )
+    target_col, end_col = st.columns(2)
+    p["investment_target"] = target_col.number_input(
+        "Monthly new investment target (₹)",
+        value=p.get("investment_target"),
+        min_value=0.0,
+        step=1000.0,
+        key=key("investment_target"),
+        help="Leave blank to allocate all available surplus. SIP and chit are separate. Positive net side income increases this target.",
+    )
+    when(p, "investment_target_end", "Fixed target through (optional)", end_col, optional=True)
+    if p.get("investment_target") is not None:
+        st.caption(
+            "Allocate up to the combined target after debt and expenses. Remaining surplus stays in unallocated cash. Normal surplus allocation resumes after the target period."
+        )
     for i, c in enumerate(st.columns(2)):
         p["salary_status"][i] = c.selectbox(
             (first, second)[i] + " · salary evidence",
@@ -748,8 +762,14 @@ def playground(p):
         "A · Home and emergency (%)", 0.0, 100.0, float(p["share"]), key=key("share")
     )
     st.caption(
-        f"B · Diversified wealth receives {100 - p['share']:.0f}% of salary surplus. The Mid-Cap SIP is paid first."
+        f"B · Diversified wealth receives {100 - p['share']:.0f}% of salary available for new investments. The Mid-Cap SIP is paid first."
     )
+    if p.get("investment_target") is not None:
+        st.caption(
+            f"Monthly new investment target {rupees(p['investment_target'])}"
+            + (f" through {p['investment_target_end']}" if p.get("investment_target_end") else "")
+            + ". Positive net side income increases the target. Actual allocations use available surplus. Edit this in Monthly Salary Planner."
+        )
     for k, names in (("A", e.A), ("B", e.B)):
         st.markdown(f"#### {k} · allocation and annual assumptions")
         data = [dict(asset=n, **p["mix"][n]) for n in names]
@@ -1187,6 +1207,9 @@ def summary(name, p, opening):
         "End net*": rows[-1]["net"],
         "EPF rate (%)": p.get("epf", {}).get("rate"),
         "End EPF": rows[-1]["epf"],
+        "Monthly investment target": p.get("investment_target"),
+        "Fixed target through": p.get("investment_target_end") or None,
+        "End cash": rows[-1]["cash"],
         "Funding": (
             "Cancelled"
             if t["cancelled"]
@@ -1216,7 +1239,12 @@ def comparison(p, opening, revisions, records):
         if st.button("Load selected plan"):
             switch(saved[selected]["plan"])
     if st.button("Reset draft from private starting values"):
-        switch(new_plan(records, saved.get("Household", {}).get("plan", {}).get("epf")))
+        household = saved.get("Household", {}).get("plan", {})
+        draft = new_plan(records, household.get("epf"))
+        for field in ("investment_target", "investment_target_end"):
+            if field in household:
+                draft[field] = household[field]
+        switch(draft)
     st.download_button(
         "Download private plan",
         json.dumps(p, ensure_ascii=False, indent=2),
@@ -1288,6 +1316,8 @@ def annual(rows):
         "input_sip",
         "contribution_a",
         "contribution_b",
+        "new_investments",
+        "cash_retained",
         "contributions",
         "epf_contribution",
         "epf_interest",
@@ -1311,6 +1341,7 @@ def annual(rows):
         "debt",
         "liquid",
         "restricted",
+        "cash",
         "epf",
         "epf_accrued",
         "home",
@@ -1329,6 +1360,7 @@ def annual(rows):
                 "scope": g.iloc[0]["scope"],
                 "opening": g.iloc[0]["opening"],
                 **g[list(sums)].sum().to_dict(),
+                "investment_target": g["investment_target"].sum(min_count=1),
                 **g.iloc[-1][list(stocks)].to_dict(),
             }
         )
@@ -1484,6 +1516,17 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                 ("B", r["contribution_b"]),
             ]
         )
+        if r["investment_target"] is not None:
+            metrics(
+                [
+                    ("New investment target", r["investment_target"]),
+                    ("New investments", r["new_investments"]),
+                    ("Unallocated cash retained", r["cash_retained"]),
+                ]
+            )
+            st.caption(
+                "The target includes positive net side income. SIP and chit are separate. New investments use available surplus up to the target, after covering any unfunded balance."
+            )
         frame(
             [
                 {
@@ -1495,6 +1538,9 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                         "commitments",
                         "personal",
                         "salary_surplus",
+                        "investment_target",
+                        "new_investments",
+                        "cash_retained",
                         "input_sip",
                         "epf_contribution",
                         "eps",
@@ -1520,6 +1566,13 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
         )
         st.caption("Projected balances by instrument at the end of the selected horizon.")
         frame([{"Instrument": k, "Closing": end[k]} for k in e.A + e.B])
+        if p.get("investment_target") is not None:
+            metrics(
+                [
+                    ("New investments", sum(r["new_investments"] for r in rows)),
+                    ("Closing unallocated cash", end["cash"]),
+                ]
+            )
     elif page == 4:
         active = [
             r

@@ -962,6 +962,7 @@ fi_inp = FIInputs(
     current_corpus=(s_float("current_corpus", 0) or net_worth_growth),
     monthly_contribution=s_float("monthly_contribution", 100000),
     contribution_stepup_pct=s_float("contribution_stepup_pct", 8.0),
+    contribution_flat_years=s_int("contribution_flat_years", 1),
     pf_current=(s_float("pf_current", 0) or _epf_from_holdings),
     pf_monthly=s_float("pf_monthly", 37500),
     pf_stepup_pct=s_float("pf_stepup_pct", 5.0),
@@ -2347,8 +2348,8 @@ with tab2:
 # ===========================================================================
 with tab3:
     st.markdown("##### Projection inputs")
-    st.caption("Edit and the three scenarios recompute. Expenses are a "
-               "**projectable variable** — model a future lifestyle/child cost.")
+    st.caption("Edit and the three scenarios recompute. Expenses can model a future lifestyle/child cost. "
+               "Classic illustrates the configured investment target across its horizon. Monthly Salary Planner models the fixed target period, side income, cash-flow limits and allocations.")
 
     with st.form("fi_form"):
         a1, a2, a3 = st.columns(3)
@@ -2366,8 +2367,10 @@ with tab3:
         b1.caption("📌 stored override" if _corpus_stored > 0 else "🟢 live from holdings")
         mc = b2.number_input("Monthly contribution (₹)", 0.0,
                              value=s_float("monthly_contribution", 100000), step=5000.0)
-        mc_step = b3.number_input("Contribution step-up %/yr", 0.0, 30.0,
+        mc_step = b3.number_input("Contribution step-up %/yr after fixed period", 0.0, 30.0,
                                   s_float("contribution_stepup_pct", 8.0), step=1.0)
+        flat_years = st.number_input("Years at initial contribution", 1, 30,
+                                     s_int("contribution_flat_years", 1), step=1)
 
         c1, c2, c3 = st.columns(3)
         swr = c1.number_input("Safe withdrawal rate %", 2.0, 6.0,
@@ -2407,6 +2410,7 @@ with tab3:
             "age_self": int(cur_age), "retirement_age": int(ret_age),
             "inflation_pct": infl, "current_corpus": cur_corpus,
             "monthly_contribution": mc, "contribution_stepup_pct": mc_step,
+            "contribution_flat_years": int(flat_years),
             "swr_pct": swr, "expense_now_monthly": exp_now,
             "expense_target_monthly": exp_tgt, "expense_target_year": int(exp_year),
             "pf_current": pf_cur, "pf_monthly": pf_mo,
@@ -2418,7 +2422,7 @@ with tab3:
     live_inp = FIInputs(
         current_age=int(cur_age), retirement_age=int(ret_age), inflation_pct=infl,
         current_corpus=cur_corpus, monthly_contribution=mc,
-        contribution_stepup_pct=mc_step, swr_pct=swr,
+        contribution_stepup_pct=mc_step, contribution_flat_years=int(flat_years), swr_pct=swr,
         expense_now_monthly=exp_now, expense_target_monthly=exp_tgt,
         expense_target_year=int(exp_year),
         pf_current=pf_cur, pf_monthly=pf_mo, pf_stepup_pct=s_float("pf_stepup_pct", 5.0),

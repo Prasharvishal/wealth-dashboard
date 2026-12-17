@@ -252,6 +252,12 @@ def validate(p):
     for k in FLOWS:
         if p["ends"].get(k) and month(p["ends"][k]) < month(p["starts"][k]):
             raise ValueError("A monthly commitment ends before it starts.")
+    investment_target = p.get("investment_target")
+    if investment_target is not None and (not isfinite(investment_target) or investment_target < 0):
+        raise ValueError("Use a non-negative monthly investment target, or leave it blank.")
+    if investment_target is not None and p.get("investment_target_end"):
+        if month(p["investment_target_end"]) < month(p["invest_start"]):
+            raise ValueError("The fixed investment target ends before investment starts.")
     if month(p["personal_start"]) < month(p["start"]):
         raise ValueError("Enter the commitment remaining at the start of the plan.")
     if not 1 <= p["personal_months"] <= 360 or not 0 < p["withdrawal"] <= 100:
@@ -544,6 +550,8 @@ def project(p, opening=None):
     validate(p)
     o = opening or {}
     start = month(p["start"])
+    investment_target = p.get("investment_target")
+    target_end = month(p["investment_target_end"]) if p.get("investment_target_end") else None
     target = month(p["purchase"]) + p["delay"]
     pay = instalments(p["personal"], p["personal_months"])
     owed = p["personal"]
@@ -695,9 +703,21 @@ def project(p, opening=None):
         cover = min(arrears, invest)
         arrears -= cover
         invest -= cover
+        # Allocate new contributions after expenses, SIP, debt and any arrears.
+        # The remaining surplus is liquid unallocated cash.
+        # Positive net side income increases the fixed salary investment target.
+        # After its selected end month, the standard surplus allocation resumes.
+        effective_target = None
+        if investment_target is not None and (target_end is None or m <= target_end):
+            effective_target = investment_target + max(0.0, side)
+            if not investing:
+                effective_target = 0.0
+        allowed = invest if effective_target is None else min(invest, effective_target)
         if not investing:
-            cash += invest
-            invest = 0.0
+            allowed = 0.0
+        cash_retained = invest - allowed
+        cash += cash_retained
+        invest = allowed
         side_alloc = min(invest, max(0.0, side))
         a = (invest - side_alloc) * p["share"] / 100 + side_alloc * p["side_share"] / 100
         b = invest - a
@@ -758,6 +778,9 @@ def project(p, opening=None):
                 free=free,
                 deficit=shortfall,
                 unfunded=arrears,
+                investment_target=effective_target,
+                new_investments=invest,
+                cash_retained=cash_retained,
                 contribution_a=a,
                 contribution_b=b,
                 contributions=a + b + f["sip"] + pf["epf_contribution"],

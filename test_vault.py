@@ -113,6 +113,94 @@ class Model(unittest.TestCase):
         self.assertEqual(r[2]["salary_surplus"], 99)
         self.assertAlmostEqual(r[13]["salary_surplus"], 110)
 
+    def test_new_investment_target_excludes_sip_and_chit(self):
+        import vault_ui
+
+        plan = dict(
+            self.p, salary_a=200.0, personal=240.0, sip=20.0, chit=10.0, investment_target=150.0
+        )
+        rows = e.project(plan)
+        for row in rows[:6]:
+            self.assertAlmostEqual(row["new_investments"], 130.0)
+            self.assertEqual(row["cash_retained"], 0.0)
+            self.assertAlmostEqual(row["contribution_a"] + row["contribution_b"], 130.0)
+        july = rows[6]
+        self.assertEqual(july["personal"], 0.0)
+        self.assertEqual(july["new_investments"], 150.0)
+        self.assertEqual(july["cash_retained"], 20.0)
+        self.assertEqual(july["cash"], 20.0)
+        self.assertEqual(july["input_sip"], 20.0)
+        self.assertEqual(july["input_chit"], 10.0)
+        uncapped = e.project(dict(plan, investment_target=None))
+        self.assertAlmostEqual(july["net"], uncapped[6]["net"])
+        year = vault_ui.annual(rows)[0]
+        self.assertEqual(year["investment_target"], 1800.0)
+        self.assertEqual(year["new_investments"], 1680.0)
+        self.assertEqual(year["cash_retained"], 120.0)
+        self.assertEqual(year["cash"], 120.0)
+
+    def test_fixed_investment_target_window_and_side_income(self):
+        p = dict(
+            self.p,
+            salary_a=200.0,
+            investment_target=150.0,
+            investment_target_end="2027-12",
+            side=50.0,
+            operations=10.0,
+            side_tax=25.0,
+        )
+        rows = e.project(p)
+        self.assertEqual(rows[0]["investment_target"], 150.0)
+        self.assertEqual(rows[0]["new_investments"], 150.0)
+        self.assertEqual(rows[6]["net_side"], 30.0)
+        self.assertEqual(rows[6]["investment_target"], 180.0)
+        self.assertEqual(rows[6]["new_investments"], 180.0)
+        self.assertEqual(rows[6]["cash_retained"], 50.0)
+        self.assertEqual(rows[12]["investment_target"], None)
+        self.assertEqual(rows[12]["new_investments"], 230.0)
+        self.assertEqual(rows[12]["cash_retained"], 0.0)
+        with self.assertRaises(ValueError):
+            e.project(dict(p, investment_target_end="2026-12"))
+
+    def test_classic_flat_contribution_period(self):
+        from fi_engine import FIInputs, project
+
+        inp = FIInputs(
+            monthly_contribution=100.0,
+            current_corpus=0.0,
+            pf_monthly=0.0,
+            nps_monthly=0.0,
+            return_pct=0.0,
+            contribution_stepup_pct=8.0,
+            contribution_flat_years=3,
+        )
+        rows = project(inp).rows
+        self.assertEqual([row.growth_nominal for row in rows[1:4]], [1200.0, 2400.0, 3600.0])
+        self.assertAlmostEqual(rows[4].growth_nominal, 4896.0)
+
+    def test_new_investment_target_respects_arrears_and_dates(self):
+        p = dict(
+            self.p,
+            salary_a=100.0,
+            expenses=20.0,
+            investment_target=50.0,
+            invest_end="2027-02",
+            overrides={"2027-01": {"salary_a": 10.0}},
+        )
+        jan, feb, mar = e.project(p)[:3]
+        self.assertEqual(jan["unfunded"], 10.0)
+        self.assertEqual(jan["new_investments"], 0.0)
+        self.assertEqual(feb["unfunded"], 0.0)
+        self.assertEqual(feb["new_investments"], 50.0)
+        self.assertEqual(feb["cash_retained"], 20.0)
+        self.assertEqual(mar["investment_target"], 0.0)
+        self.assertEqual(mar["new_investments"], 0.0)
+        self.assertEqual(mar["cash_retained"], 80.0)
+        zero = e.project(dict(p, investment_target=0.0))
+        self.assertTrue(all(r["new_investments"] == 0 for r in zero))
+        with self.assertRaises(ValueError):
+            e.project(dict(p, investment_target=-1.0))
+
     def test_deficit_never_invested(self):
         t = e.project({**self.p, "expenses": 8, "salary_a": 2}, {"Emergency": 4, "Cash": 1})[0]
         self.assertEqual(

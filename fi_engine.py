@@ -62,6 +62,9 @@ class FIInputs:
     # Withdrawal
     swr_pct: float = 3.5
 
+    # Hold the initial growth contribution for this many projection years.
+    contribution_flat_years: int = 1
+
 
 @dataclass
 class YearRow:
@@ -153,7 +156,8 @@ def project(inp: FIInputs) -> FIResult:
         if year > 0:
             growth = _compound_stream(
                 growth, inp.monthly_contribution,
-                inp.contribution_stepup_pct, inp.return_pct, year - 1,
+                inp.contribution_stepup_pct, inp.return_pct,
+                max(0, year - max(1, inp.contribution_flat_years)),
             )
             pf = _compound_stream(
                 pf, inp.pf_monthly, inp.pf_stepup_pct, inp.pf_return_pct, year - 1,
