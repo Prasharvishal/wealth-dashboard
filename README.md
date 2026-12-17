@@ -4,19 +4,15 @@ A private Streamlit workspace for household finances. Start in Command Centre,
 use Current Assets to reconcile statements, then model plans separately.
 Read [setup, calculation notes and rollback](VAULT_2.md) before deploying.
 
-## Classic tools
+## Wealth dashboard
 
-| Tab | Shows |
-|---|---|
-| **Start Here** | 4-step guided walkthrough for the first month (amount → split → record buys → summary) |
-| **Net Worth & Allocation** | Total net worth, current-vs-target donut + bar, per-sleeve deviation |
-| **Targets** | Guided sitting on the locked target allocation — current standing, propose a new split, save only via typed CONFIRM, change history |
-| **Deploy This Month** | The full waterfall: emergency buffer → sleeve gaps → scanner stock + optional smallcap satellite |
-| **Scanner** | Nifty 500 quality/growth screen + Smallcap-250 satellite shortlist (advisory, two-stage) |
-| **Cash Flow & Savings** | Log monthly investable + expenses, savings-rate %, history chart |
-| **FI Projection** | 3 return scenarios (8/10/12%), **real + nominal** corpus, projectable expenses, "FI reached at age X", PF/NPS projected separately |
-| **Holdings** | Auto-priced table (value, cost, P/L %, CAGR), grouped by sleeve |
-| **Goals & Rebalance** | Progress bars (emergency fund [live from holdings], ₹50L/1Cr/5Cr/10Cr, travel) + buy/hold/trim rebalance signal |
+Use the Workspace selector to access the 14 integrated views. The shared ledger
+is managed in Current Assets and Net Worth. Monthly Salary Planner contains
+planned budgets and confirmed monthly summaries. Portfolio Analytics contains
+portfolio targets, rebalancing and the market scanner. Investment Playground,
+Debt Elimination, Dream Home, Emergency Fund, Fixed-Income, Financial Timeline,
+FIRE, Scenario Comparison and EPF & Retirement use the household projection.
+Financial Reports and Audit History contains exports and revisions.
 
 ### Data sources (all free, no keys)
 - **Indian mutual funds** → [AMFI NAVAll.txt](https://www.amfiindia.com/spages/NAVAll.txt), parsed by scheme code.
@@ -44,7 +40,7 @@ streamlit run app.py
 
 Use the shared passcode when connected to Turso. SQLite-only installations read `app_password` from the ignored `.streamlit/secrets.toml`. See [Vault 2.0](VAULT_2.md) for private setup, migration and rollback.
 
-### Asset-type cheat-sheet (Holdings tab)
+### Asset-type cheat-sheet (Current Assets and Net Worth)
 | Type | Ticker field | Example |
 |---|---|---|
 | `mf` | AMFI scheme code | `122639` |
@@ -125,7 +121,7 @@ connect, exactly like the local file.)
 
 ## File map
 ```
-app.py            # authentication, routing, theme and original tools
+app.py            # authentication and workspace routing
 vault_ui.py       # household screens and reports
 vault_engine.py   # monthly simulation and amortization
 vault_records.py  # reconciliation and revision history

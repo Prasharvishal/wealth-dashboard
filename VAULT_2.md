@@ -81,7 +81,7 @@ display a reference NAV only until the unit balance is confirmed.
 3. Check the two fund plans against statements. Use the Mid-Cap role on
    each corresponding holding. Verify complete signed cash flows in Current
    Assets. Statement XIRR appends the verified terminal mark once and uses
-   a 365-day basis. Classic tools retain their forward baseline convention.
+   a 365-day basis. Transaction records retain their original dates and forward baseline convention.
    A changed source row invalidates its prior verification.
 4. Tag restricted deposits as Fixed and confirm issue date, lien, compounding,
    maturity, effective rate and tax treatment for each. Plans with linked
@@ -92,7 +92,7 @@ display a reference NAV only until the unit balance is confirmed.
    only to unpledged balances. Older plans without links retain the
    aggregate model. A missing linked record requires review. A plan export
    with links requires the corresponding ledger on the destination host.
-5. Use Classic tools to add missing holdings or liabilities. For manually
+5. Use Current Assets and Net Worth to add missing holdings or liabilities. For manually
    valued land and other indivisible property use one unit and a dated mark.
    Reported commitments belong to the plan until entered in the ledger.
    A verified chit receivable converts to cash at payout. Other verified
@@ -169,9 +169,10 @@ crossing test. Plans without links retain verified EPF at a flat value.
 The growth, member, target and rotatable 3D views use the same calculation.
 The table provides a comparison on devices without WebGL.
 
-**2.0 · December 2026** adds the 13 household screens, reconciliation, verified
-history, simulation, stress tests, exports and revision history. Classic tools
-and Exam remain separately accessible. Login now precedes financial reads.
+**2.0 · December 2026** provides 14 integrated household screens, reconciliation,
+verified history, simulation, stress tests, exports and revision history. Ledger entry,
+portfolio allocation, scanning and monthly records use these same workspaces. Exam
+remains an independent workspace. Login precedes financial reads.
 The embedded fallback password has been removed.
 
 Reading the planner requires no DDL. The first explicit save creates

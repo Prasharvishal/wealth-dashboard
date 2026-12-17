@@ -1,5 +1,5 @@
 """
-AppTest coverage for the Scanner tab's in-app "Scan the market now" button.
+AppTest coverage for the Portfolio Analytics scanner's in-app "Scan the market now" button.
 
 Verifies the tab renders with zero exceptions in three states:
   (a) no scan in app_state
@@ -35,7 +35,7 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 def _new_apptest():
     at = AppTest.from_file(os.path.join(TEST_DIR, "app.py"), default_timeout=60)
     at.session_state["vault_v2_authed"] = True
-    at.session_state["app_mode"] = "Classic tools"
+    at.session_state["vault_page"] = "Portfolio Analytics"
     at.session_state["user"] = "Partner A (30)"
     return at
 

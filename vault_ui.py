@@ -16,6 +16,7 @@ import vault_design as design
 import vault_engine as e
 import vault_records as rec
 import vault_market as market
+import vault_tools as tools
 import returns
 
 PAGES = (
@@ -420,7 +421,7 @@ def fund_fields(item, extra):
 def review(records, tx, revisions, p):
     st.markdown("#### Reconcile the household ledger")
     st.caption(
-        "Stored prices and quantities. Review cash, land, EPF, gold, equity, funds and chit receivables. Add missing assets or loans in Classic tools. Trading positions can be excluded."
+        "Stored prices and quantities. Review cash, land, EPF, gold, equity, funds and chit receivables. Use the new record form below for missing assets or loans. Trading positions can be excluded."
     )
     frame(clean_records(records))
     missing = []
@@ -2504,6 +2505,8 @@ def render():
             )
         if page == 1:
             review(records, tx, rev, p)
+            tools.add_records(records)
+            tools.transaction_entry(records, tx)
             return
     if page == 0:
         st.markdown("#### Wealth projection")
@@ -2585,6 +2588,15 @@ def render():
             return
         rows = e.project(p, verified)
         results(page, p, rows, records, history, tx, snapshots, verified)
+        if page == 2:
+            tools.cashflow_history()
+        elif page == 4:
+            tools.portfolio_targets(records, rows[0]["contribution_b"])
+            with st.expander("Market scanner"):
+                tools.stock_scanner()
+        elif page == 10:
+            st.markdown("#### Recorded net worth milestones")
+            tools.net_worth_goals(total["net"])
         if page == 0:
             market_panel(records, total, page)
     except (ValueError, TypeError, OverflowError, KeyError) as ex:
