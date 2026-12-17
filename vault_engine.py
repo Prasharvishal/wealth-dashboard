@@ -333,7 +333,7 @@ def validate(p):
         for d, v in p["milestones"].items():
             if not month(p["booking"]) <= month(d) < month(p["purchase"]) + p["delay"] or v < 0:
                 raise ValueError("Check construction payments before possession.")
-    if p["maturity"] and month(p["maturity"]) < month(p["start"]):
+    if "fixed_ids" not in p and p["maturity"] and month(p["maturity"]) < month(p["start"]):
         raise ValueError("Review past fixed-income maturity.")
     for k in ("mid_rate", "fixed_rate", "inflation", "salary_growth", "expense_growth"):
         monthly(p[k])
@@ -372,6 +372,90 @@ def budget(p, m):
     return result
 
 
+def fixed_schedule(p, opening):
+    """Make fresh per-deposit state. One legacy aggregate OR the linked holdings."""
+    if "fixed_ids" not in p:
+        value = p["fixed"] if p["reported"] else opening.get("Fixed", 0.0)
+        return (
+            [
+                dict(
+                    value=value,
+                    basis=value,
+                    rate=p["fixed_rate"],
+                    due=month(p["maturity"]) if p["maturity"] else None,
+                    amount=p["proceeds"],
+                    pledged=False,
+                )
+            ]
+            if value
+            else []
+        )
+
+    ids = p["fixed_ids"]
+    if (
+        not isinstance(ids, list)
+        or not ids
+        or not all(type(i) is int and i > 0 for i in ids)
+        or len(set(ids)) != len(ids)
+    ):
+        raise ValueError("Check the certificate links for missing or duplicate holdings.")
+    sources = opening.get("fixed_sources", {})
+    schedule = []
+    for ref in ids:
+        item = sources.get(ref)
+        if item is None:
+            raise ValueError("A linked certificate is missing. Check the original holding.")
+        if item["life"] != "Active":
+            continue
+        if item["role"] != "Fixed" or item["changed"]:
+            raise ValueError("Review the changed certificate in Current Assets before projecting.")
+        if not p["reported"] and not item["verified"]:
+            continue
+        amount = item["amount"]
+        due = month((item["date"] or "")[:7])
+        if due < month(p["start"]) or not amount or not isfinite(amount) or amount <= 0:
+            raise ValueError("Check each linked maturity date and amount in Current Assets.")
+        # The saved mark already includes any accrual. Without confirmed rates
+        # carry it unchanged until that certificate's own maturity.
+        schedule.append(
+            dict(
+                value=item["value"],
+                basis=item["value"],
+                rate=0.0,
+                due=due,
+                amount=amount,
+                pledged=item["pledged"],
+            )
+        )
+    return schedule
+
+
+def advance_fixed(schedule, p, m):
+    """Replace each maturing balance once. No proceeds go to spendable cash."""
+    matured = tax = gain = 0.0
+    for asset in schedule:
+        if asset["due"] is None:
+            continue
+        before = asset["value"]
+        value = before * (1 + monthly(asset["rate"]))
+        if m == asset["due"]:
+            value = asset["amount"] or value
+            asset["amount"] = 0.0
+            drag = max(0.0, value - asset["basis"]) * p["fixed_tax"] / 100
+            tax += drag
+            gain += drag
+            value -= drag
+            matured += value
+            asset["basis"] = value
+            asset["due"] = None
+            if not asset["pledged"] and p["renewal"] is not None:
+                asset["rate"] = p["renewal"]
+                asset["due"] = m + 12 * p["cycle"]
+        asset["value"] = value
+        gain += value - before
+    return sum(x["value"] for x in schedule), matured, tax, gain
+
+
 def project(p, opening=None):
     """Opening values are mutually exclusive buckets of reconciled holdings only."""
     validate(p)
@@ -383,15 +467,13 @@ def project(p, opening=None):
     schedules = loan_table(p) if p["detailed"] else []
     bank_debt = sum(loan["balance"] for loan in p["loans"] if loan["include"]) if schedules else 0.0
     receivable = o.get("Chit receivable", 0.0)
-    fixed = p["fixed"] if p["reported"] else o.get("Fixed", 0.0)
+    deposits = fixed_schedule(p, o)
+    fixed = sum(asset["value"] for asset in deposits)
     mid = p["mid"] if p["reported"] else o.get("Mid-Cap", 0.0)
     reserve, cash, other = (o.get(k, 0.0) for k in ("Emergency", "Cash", "Other"))
     balances = dict.fromkeys(A + B, 0.0)
     balances[A[-1]] = o.get("Home", 0.0)
     rates = {k: monthly(p["mix"][k]["rate"]) for k in balances}
-    maturity = month(p["maturity"]) if p["maturity"] else None
-    fixed_rate = p["fixed_rate"] if maturity else 0.0
-    fixed_basis = fixed
     house = mortgage(p)
     costs = sum(p[k] for k in ("registration", "stamp", "interiors", "other"))
     booked = prop = loan = arrears = opportunity = refund_due = 0.0
@@ -541,21 +623,9 @@ def project(p, opening=None):
             balances[k] = grow(balances[k], contrib[k], rates[k], p["mix"][k]["tax"], k in EQUITY)
         reserve = grow(reserve, top_up, rates[A[-1]], p["mix"][A[-1]]["tax"])
         mid = grow(mid, f["sip"], monthly(p["mid_rate"]), p["tax"], True)
-        matured = 0.0
-        if maturity and fixed:
-            before = fixed
-            fixed *= 1 + monthly(fixed_rate)
-            if m == maturity:
-                if d == p["maturity"] and p["proceeds"]:
-                    fixed = p["proceeds"]
-                drag = max(0.0, fixed - fixed_basis) * p["fixed_tax"] / 100
-                taxes += drag
-                fixed -= drag
-                matured = fixed_basis = fixed
-                fixed_rate = p["renewal"] if p["renewal"] is not None else 0.0
-                maturity = m + 12 * p["cycle"] if p["renewal"] is not None else None
-                gains += drag
-            gains += fixed - before
+        fixed, matured, fixed_tax, fixed_gain = advance_fixed(deposits, p, m)
+        taxes += fixed_tax
+        gains += fixed_gain
         if not purchased and not cancelled and m < target:
             opportunity += (opportunity + max(0.0, booked - loan)) * sum(
                 rates[k] * p["mix"][k]["weight"] / 100 for k in A

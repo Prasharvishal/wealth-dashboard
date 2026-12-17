@@ -157,6 +157,74 @@ class Model(unittest.TestCase):
         self.assertAlmostEqual(rows[2]["chit_receivable"], 0)
         self.assertAlmostEqual(sum(r["payout"] for r in rows), 100)
 
+    def linked(self):
+        p = dict(self.p, fixed_ids=[1, 2, 3], fixed=999, proceeds=888, maturity="2027-01")
+        rows = []
+        for ref, due, mark, amount in [
+            (1, "2027-03-05", 100, 125),
+            (2, "2027-03-29", 200, 250),
+            (3, "2027-05-01", 300, 375),
+        ]:
+            rows.append(
+                dict(
+                    kind="holding",
+                    id=ref,
+                    life="Active",
+                    role="Fixed",
+                    status="Verified" if ref == 2 else "Estimated",
+                    review="",
+                    value=mark,
+                    row=dict(maturity_date=due),
+                    meta=dict(maturity_amount=amount, pledged_to=7 if ref == 2 else None),
+                )
+            )
+        return p, rows
+
+    def test_individual_replacement_and_combined_month(self):
+        p, rows = self.linked()
+        inputs = rec.projection_inputs(rows)
+        run = e.project(p, inputs)
+        self.assertEqual(run, e.project(p, inputs))
+        self.assertEqual([x["fixed"] for x in run[:5]], [600, 600, 675, 675, 750])
+        self.assertEqual([x["maturity"] for x in run[:5]], [0, 0, 375, 0, 375])
+        self.assertEqual(run[0]["opening"], 600)
+        self.assertEqual(run[-1]["net"], 750)
+        self.assertEqual(sum(x["maturity"] for x in run), 750)
+        self.assertTrue(all(x["available_at_open"] == x["liquid"] == x["home"] == 0 for x in run))
+        self.assertTrue(all(x["restricted"] == x["fixed"] for x in run))
+
+    def test_individual_renewal_preserves_pledge(self):
+        p, rows = self.linked()
+        p.update(cycle=1, renewal=10, fixed_tax=10)
+        run = e.project(p, rec.projection_inputs(rows))
+        self.assertEqual(run[2]["maturity"], 367.5)
+        # Only the first, unpledged holding renews in the following March.
+        self.assertAlmostEqual(run[14]["maturity"], 122.5 * 1.09)
+        self.assertAlmostEqual(run[14]["fixed"], 245 + 122.5 * 1.09 + 367.5 * (1.10 ** (10 / 12)))
+        self.assertEqual(run[14]["liquid"], 0)
+
+    def test_verified_archived_and_changed_certificates(self):
+        p, rows = self.linked()
+        run = e.project(dict(p, reported=False), rec.projection_inputs(rows))
+        self.assertEqual((run[0]["fixed"], run[-1]["fixed"]), (200, 250))
+        rows[1]["life"] = "Redeemed"
+        run = e.project(p, rec.projection_inputs(rows))
+        self.assertEqual((run[0]["fixed"], run[-1]["fixed"]), (400, 500))
+        rows[0]["review"] = "Source changed"
+        with self.assertRaises(ValueError):
+            e.project(p, rec.projection_inputs(rows))
+
+    def test_invalid_links_never_fall_back_to_aggregate(self):
+        p, rows = self.linked()
+        for ids in ([], [1, 1], [1, 4], ["1"], [True]):
+            with self.assertRaises(ValueError):
+                e.project(dict(p, fixed_ids=ids), rec.projection_inputs(rows))
+        with self.assertRaises(ValueError):
+            e.project(p)
+        rows[0]["meta"]["maturity_amount"] = None
+        with self.assertRaises(ValueError):
+            e.project(p, rec.projection_inputs(rows))
+
     def test_maturity_replaces_accrual(self):
         p = {
             **self.p,

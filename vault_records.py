@@ -246,6 +246,26 @@ def totals(records, verified=True):
     return dict(buckets)
 
 
+def projection_inputs(records):
+    """Resolve links against the live ledger without counting the rows as extra assets."""
+    result = totals(records)
+    result["fixed_sources"] = {
+        r["id"]: dict(
+            value=r["value"],
+            life=r["life"],
+            role=r["role"],
+            changed="Source changed" in r["review"],
+            verified=r["status"] == "Verified",
+            date=r["row"].get("maturity_date"),
+            amount=r["meta"].get("maturity_amount"),
+            pledged=bool(r["meta"].get("pledged_to")),
+        )
+        for r in records
+        if r["kind"] == "holding"
+    }
+    return result
+
+
 def historical_return(flows, terminal_date, terminal_value):
     end = date.fromisoformat(terminal_date)
     dated = [(date.fromisoformat(f["date"]), float(f["amount"])) for f in flows]

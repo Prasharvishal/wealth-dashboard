@@ -185,6 +185,15 @@ def new_plan(records):
         p.update(json.loads(PROFILE.read_text()))
     else:
         p["reported"] = False
+    linked = [
+        item["id"]
+        for item in records
+        if item["kind"] == "holding"
+        and item["role"] == "Fixed"
+        and item["meta"].get("maturity_amount")
+    ]
+    if linked:
+        p["fixed_ids"] = linked
     p["loans"] = []
     for item in records:
         if (
@@ -515,13 +524,42 @@ def review(records, tx, revisions, p):
                 ("lien", "Lien / release conditions"),
                 ("liquidity", "Liquidity and risks"),
             ):
-                extra[k] = st.text_input(title, meta.get(k, ""))
+                extra[k] = st.text_input(
+                    title, meta.get(k, ""), disabled=bool(k == "lien" and meta.get("pledged_to"))
+                )
+        if asset and "maturity_amount" in meta:
+            extra["maturity_amount"] = st.number_input(
+                "Expected gross maturity (₹)",
+                min_value=0.01,
+                value=float(meta["maturity_amount"]),
+                format="%.2f",
+            )
+            for k in ("certificate_holder", "pledged_to"):
+                if k in meta:
+                    extra[k] = meta[k]
+            if meta.get("pledged_to"):
+                st.caption(
+                    "A loan lien is linked. Changing a projected payoff date does not release it."
+                )
         notes = st.text_input("Evidence reference or reason", meta.get("notes", ""))
         confirm = st.checkbox("I have checked these changes against the source.")
         submit = st.form_submit_button("Record reconciliation")
         if submit:
             if not confirm or (status == "Verified" and (not asof or not notes.strip())):
                 st.error("Confirm the review. Verified entries need a date and evidence reference.")
+            elif (
+                asset
+                and "maturity_amount" in meta
+                and life == "Active"
+                and (
+                    role != "Fixed"
+                    or not fields.get("maturity_date", r["maturity_date"])
+                    or (meta.get("pledged_to") and not extra.get("lien", "").strip())
+                )
+            ):
+                st.error(
+                    "Keep active certificates restricted with a maturity date and any linked lien."
+                )
             elif not fund_ok:
                 st.error("Provide positive balances for each plan and their statement date.")
             elif any(
@@ -980,45 +1018,121 @@ def home(p):
         )
 
 
+def certificate_view(p, records):
+    st.markdown("#### Certificate maturity schedule")
+    linked = [
+        r
+        for r in records
+        if r["kind"] == "holding"
+        and r["life"] == "Active"
+        and r["role"] == "Fixed"
+        and r["id"] in p["fixed_ids"]
+    ]
+    if not linked:
+        st.info("No linked certificates are active.")
+        return
+    rows = []
+    for item in sorted(linked, key=lambda r: r["row"]["maturity_date"] or ""):
+        raw, meta = item["row"], item["meta"]
+        due = raw["maturity_date"]
+        evidence = raw.get("maturity_provenance") or "Pending"
+        if (
+            meta.get("product") == "NSC"
+            and due
+            and raw.get("buy_date")
+            and e.month(due[:7]) - e.month(raw["buy_date"][:7]) != 60
+        ):
+            st.warning(
+                f"Check the dates for {meta.get('certificate_holder', item['name'])} · {money(raw['buy_price'] * raw['quantity'])}. The purchase and maturity months on file are not five years apart. The forecast uses the recorded maturity month until corrected."
+            )
+        if due and "estimat" in evidence.lower():
+            due = due[:7] + " (estimate)"
+        cost = raw["buy_price"] * raw["quantity"]
+        rows.append(
+            {
+                "Maturity": due or "Pending",
+                "Holder": meta.get("certificate_holder", item["name"]),
+                "Original (₹)": cost,
+                "Stored (₹)": item["value"],
+                "Expected (₹)": meta.get("maturity_amount"),
+                "Loan lien": meta.get("lien") or "None recorded",
+                "Date evidence": evidence,
+                "Purchase on file": raw.get("buy_date"),
+                "Holding ID": item["id"],
+            }
+        )
+    metrics(
+        [
+            ("Original cost", sum(r["Original (₹)"] for r in rows)),
+            ("Stored marks", sum(r["Stored (₹)"] for r in rows)),
+            (
+                "Expected gross",
+                sum(r["Expected (₹)"] for r in rows)
+                if all(r["Expected (₹)"] for r in rows)
+                else "Review",
+            ),
+        ]
+    )
+    pledged = [r for r in linked if r["meta"].get("pledged_to")]
+    st.caption(
+        f"{len(rows)} active certificates · {len(pledged)} pledged. Each stored value is replaced once in its maturity month. The separate aggregate is excluded."
+    )
+    frame(rows)
+    if pledged:
+        st.info(
+            "Pledged proceeds stay restricted. A projected loan payoff cannot release a lien or trigger reinvestment."
+        )
+    if not p["reported"]:
+        st.caption(
+            "The table includes all linked holdings. Only verified balances enter this projection."
+        )
+    st.caption(
+        "Estimates use the month on file. Confirm dates and expected amounts in Current Assets. Balances stay flat before maturity. Unpledged proceeds stay restricted with no further growth unless you enter a renewal rate."
+    )
+
+
 def fixed(p, records):
     st.caption(
         "Restricted · proceeds stay separate from emergency and home cash. Original costs and manual marks below are ledger data. Confirm each product, loan lien, tax, rate and compounding in Current Assets."
     )
-    rows = []
-    for r in records:
-        if r["role"] == "Fixed" and r["life"] == "Active":
-            raw = r["row"]
-            rows.append(
-                dict(
-                    name=r["name"],
-                    status=r["status"],
-                    original=raw["buy_date"],
-                    cost=raw["quantity"] * raw["buy_price"],
-                    marked=r["value"],
-                    maturity=raw["maturity_date"],
-                    evidence=raw["maturity_provenance"],
-                    **{
-                        k: r["meta"].get(k, "Pending Verification")
-                        for k in ("product", "rate", "frequency", "tax", "lien")
-                    },
+    if "fixed_ids" in p:
+        certificate_view(p, records)
+    else:
+        rows = []
+        for r in records:
+            if r["role"] == "Fixed" and r["life"] == "Active":
+                raw = r["row"]
+                rows.append(
+                    dict(
+                        name=r["name"],
+                        status=r["status"],
+                        original=raw["buy_date"],
+                        cost=raw["quantity"] * raw["buy_price"],
+                        marked=r["value"],
+                        maturity=raw["maturity_date"],
+                        evidence=raw["maturity_provenance"],
+                        **{
+                            k: r["meta"].get(k, "Pending Verification")
+                            for k in ("product", "rate", "frequency", "tax", "lien")
+                        },
+                    )
                 )
+        frame(sorted(rows, key=lambda r: r["maturity"] or ""))
+        if rows:
+            metrics(
+                [
+                    ("Original cost", sum(r["cost"] for r in rows)),
+                    ("Stored marks", sum(r["marked"] for r in rows)),
+                ]
             )
-    frame(sorted(rows, key=lambda r: r["maturity"] or ""))
-    if rows:
-        metrics(
-            [
-                ("Original cost", sum(r["cost"] for r in rows)),
-                ("Stored marks", sum(r["marked"] for r in rows)),
-            ]
+        st.markdown("#### Aggregate rollover scenario")
+        st.caption(
+            "Estimated · reported maturity window of two to three years needs confirmation. Leave maturity empty to hold the balance flat. A stated maturity value replaces the modelled amount once. Enter zero to compound instead."
         )
-    st.markdown("#### Aggregate rollover scenario")
-    st.caption(
-        "Estimated · reported maturity window of two to three years needs confirmation. Leave maturity empty to hold the balance flat. A stated maturity value replaces the modelled amount once. Enter zero to compound instead."
-    )
-    grid(p, dict(fixed="Reported starting balance", proceeds="Estimated gross maturity"), 2)
-    c, d = st.columns(2)
-    when(p, "maturity", "Assumed maturity", c, optional=True)
-    number(p, "fixed_rate", "Effective annual rate (%)", -99.0, 100.0, 0.1, d)
+        grid(p, dict(fixed="Reported starting balance", proceeds="Estimated gross maturity"), 2)
+        c, d = st.columns(2)
+        when(p, "maturity", "Assumed maturity", c, optional=True)
+        number(p, "fixed_rate", "Effective annual rate (%)", -99.0, 100.0, 0.1, d)
     number(p, "fixed_tax", "Estimated tax on gains at maturity (%)", 0.0, 100.0, 0.5)
     p["cycle"] = st.number_input(
         "Reinvestment term (years)", 1, 30, int(p["cycle"]), key=key("cycle")
@@ -1030,7 +1144,7 @@ def fixed(p, records):
         value=p["renewal"],
         key=key("renewal"),
     )
-    if not p["reported"]:
+    if not p["reported"] and "fixed_ids" not in p:
         st.warning(
             "This scenario uses verified fixed balances. Check the aggregate proceeds against the selected deposits."
         )
@@ -1470,7 +1584,7 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
         lines(rows, dict(fixed="Restricted balance"))
         frame(
             [
-                {"Maturity": r["month"], "Net rolled forward": r["maturity"]}
+                {"Maturity": r["month"], "Net retained (₹)": r["maturity"]}
                 for r in rows
                 if r["maturity"]
             ]
@@ -1564,7 +1678,7 @@ def render():
     if "saved_message" in st.session_state:
         st.success(st.session_state.pop("saved_message"))
     p = st.session_state["family_plan"]
-    verified = rec.totals(records)
+    verified = rec.projection_inputs(records)
     total = rec.totals(records, False)
     pending = sum(r["life"] == "Active" and r["status"] != "Verified" for r in records)
     st.sidebar.caption("Shared Turso" if db.backend_name() == "turso" else "Local SQLite")
@@ -1637,6 +1751,10 @@ def render():
             )
             + ". Other unverified assets are excluded. Values can fall."
         )
+        if p.get("fixed_ids") and p["reported"] and page in (0, 9, 12):
+            st.caption(
+                "Fixed income uses individual certificate dates and stored values. Restricted proceeds are excluded from home and emergency funding."
+            )
         if p["detailed"] and any(
             loan.get("source_id")
             and loan["include"]

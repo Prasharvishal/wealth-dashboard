@@ -11,6 +11,7 @@ Deploy:        Streamlit Community Cloud (see README.md)
 Module layout:
   db.py        — SQLite persistence (holdings, cashflow, goals, settings, allocation)
   prices.py    — live price fetchers + graceful stale fallback
+  vault_engine.py — household projections and individual restricted maturities
   fi_engine.py — deterministic FI projection (3 scenarios, real + nominal)
   app.py       — this file: auth gate, theme, 9 tabs (Start Here, Net Worth &
                  Allocation, Targets, Deploy This Month, Scanner, Cash Flow &

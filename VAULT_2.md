@@ -84,10 +84,14 @@ display a reference NAV only until the unit balance is confirmed.
    a 365-day basis. Classic tools retain their forward baseline convention.
    A changed source row invalidates its prior verification.
 4. Tag restricted deposits as Fixed and confirm issue date, lien, compounding,
-   maturity, effective rate and tax treatment for each. The maturity calendar
-   uses ledger dates. The projection models a separate aggregate rollover,
-   so staggered maturities require separate scenarios or an explicit aggregate
-   approximation. No maturity means a flat balance. Renewal is independent.
+   maturity, effective rate and tax treatment for each. Plans with linked
+   certificates use active holding IDs and the latest ledger marks. Each
+   certificate holds its value until its own expected proceeds replace it.
+   Same-month maturities add together. Pledged proceeds remain restricted
+   even if a loan is projected to close. An optional renewal rate applies
+   only to unpledged balances. Older plans without links retain the
+   aggregate model. A missing linked record requires review. A plan export
+   with links requires the corresponding ledger on the destination host.
 5. Use Classic tools to add missing holdings or liabilities. For manually
    valued land and other indivisible property use one unit and a dated mark.
    Reported commitments belong to the plan until entered in the ledger.
