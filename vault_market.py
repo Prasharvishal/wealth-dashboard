@@ -324,8 +324,8 @@ def valuation(records, data, sources):
     return rows, legs
 
 
-def projection_nav_sources(records, base, ids):
-    """Refresh projection marks using the same complete-plan NAV overlay as Portfolio."""
+def projection_market_sources(records, base, ids):
+    """Refresh linked starting values using the same quote overlay as Portfolio."""
     result = {ref: dict(source) for ref, source in base.items()}
     linked = [
         r
@@ -333,6 +333,7 @@ def projection_nav_sources(records, base, ids):
         if r["id"] in ids
         and r["id"] in result
         and result[r["id"]]["valid"]
+        and result[r["id"]].get("included", True)
         and not result[r["id"]]["changed"]
     ]
     if not linked:
@@ -341,7 +342,13 @@ def projection_nav_sources(records, base, ids):
     marks, _ = valuation(linked, data, sources)
     for item, mark in zip(linked, marks):
         target = result[item["id"]]
-        if mark["Price date"] and mark["Price date"] >= target["asof"]:
+        if (
+            mark["Price date"]
+            and mark["Price date"] >= target["asof"]
+            and (
+                "stored_value" not in target or mark["Status"] in ("Estimated", "Stale · estimated")
+            )
+        ):
             target.update(
                 value=mark["Used (₹)"],
                 asof=mark["Price date"],
@@ -351,3 +358,8 @@ def projection_nav_sources(records, base, ids):
         else:
             target["status"] = "Feed unavailable · stored valuation"
     return result
+
+
+def projection_nav_sources(records, base, ids):
+    """Keep the NAV-specific entry point for existing callers."""
+    return projection_market_sources(records, base, ids)

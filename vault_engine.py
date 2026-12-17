@@ -305,6 +305,13 @@ def validate(p):
         or len(set(links)) != len(links)
     ):
         raise ValueError("Check the confirmed Mid-Cap NAV links.")
+    equity_links = p.get("equity_ids", [])
+    if (
+        not isinstance(equity_links, list)
+        or any(type(i) is not int or i < 1 for i in equity_links)
+        or len(set(equity_links)) != len(equity_links)
+    ):
+        raise ValueError("Check the confirmed equity projection links.")
     investment_target = p.get("investment_target")
     if investment_target is not None and (not isfinite(investment_target) or investment_target < 0):
         raise ValueError("Use a non-negative monthly investment target, or leave it blank.")
@@ -703,6 +710,28 @@ def midcap_opening(plan, opening):
     return total
 
 
+def equity_opening(plan, opening):
+    """Resolve linked equity assets and their original ledger inclusion exactly once."""
+    value = stored = 0.0
+    for ref in plan.get("equity_ids", []):
+        item = opening.get("equity_sources", {}).get(ref)
+        if item is None:
+            raise ValueError("Review a missing linked equity holding in Current Assets.")
+        if not item["included"]:
+            continue
+        if (
+            not item["valid"]
+            or item["changed"]
+            or not all(isfinite(item[k]) and item[k] >= 0 for k in ("value", "stored_value"))
+        ):
+            raise ValueError(
+                "Review the linked equity units and dated valuation in Current Assets."
+            )
+        value += item["value"]
+        stored += item["stored_value"]
+    return value, stored
+
+
 def project(p, opening=None):
     """Opening values are mutually exclusive buckets of reconciled holdings only."""
     validate(p)
@@ -731,9 +760,10 @@ def project(p, opening=None):
         for ref in member.get("mf_opening_ids", [])
         if ref in linked_funds and linked_funds[ref]["included"]
     )
-    if mf_balance > other + 1e-6:
-        raise ValueError("Opening fund values exceed reconciled other assets.")
-    other -= mf_balance
+    equity_balance, stored_equities = equity_opening(p, o)
+    if mf_balance + stored_equities > other + 1e-6:
+        raise ValueError("Linked opening holdings exceed reconciled other assets.")
+    other = max(0.0, other - mf_balance - stored_equities)
     gold_balance = travel_balance = 0.0
     balances = dict.fromkeys(A + B, 0.0)
     balances[A[-1]] = o.get("Home", 0.0)
@@ -766,6 +796,7 @@ def project(p, opening=None):
             + reserve
             + other
             + mf_balance
+            + equity_balance
             + gold_balance
             + travel_balance
             + receivable
@@ -941,6 +972,9 @@ def project(p, opening=None):
             travel_balance, travel_contribution, rates[A[2]], p["mix"][A[2]]["tax"]
         )
         mf_balance = grow(mf_balance, f["mf_sip"], mf_rate, p["tax"], True)
+        equity_balance = grow(
+            equity_balance, 0.0, rates["Direct equity"], p["mix"]["Direct equity"]["tax"], True
+        )
         gold_balance = grow(gold_balance, f["gold_sip"], gold_rate, 0.0)
         mid = grow(mid, f["sip"], monthly(p["mid_rate"]), p["tax"], True)
         fixed, matured, fixed_tax, fixed_gain = advance_fixed(deposits, p, m)
@@ -996,6 +1030,7 @@ def project(p, opening=None):
                 travel=travel_balance,
                 travel_draw=travel_draw,
                 additional_mf=mf_balance,
+                existing_equity=equity_balance,
                 additional_gold=gold_balance,
                 contribution_a=a,
                 contribution_b=b,

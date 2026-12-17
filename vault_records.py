@@ -332,6 +332,22 @@ def projection_inputs(records):
         for r in records
         if r["kind"] == "holding" and r.get("category") in ("mf", "mutual_fund")
     }
+    result["equity_sources"] = {
+        r["id"]: dict(
+            label=r["name"],
+            value=r["value"],
+            stored_value=r["value"],
+            asof=r["asof"],
+            active=r["life"] == "Active" and r["role"] == "Other",
+            valid=bool(r["row"].get("ticker") and r["asof"] and r["row"]["quantity"] > 0),
+            changed="Source changed" in r["review"],
+            included=r["life"] == "Active" and r["role"] == "Other" and r["status"] == "Verified",
+            source="Ledger",
+            status="Saved valuation",
+        )
+        for r in records
+        if r["kind"] == "holding" and r.get("category") in ("stock", "etf", "global", "us_stock")
+    }
     result["fixed_sources"] = {
         r["id"]: dict(
             value=r["value"],

@@ -806,23 +806,34 @@ def salary(p):
 
 
 @fragment(run_every="1h")
-def linked_nav_watch(records, base, current, ids):
+def linked_market_watch(records, base, current, nav_ids, equity_ids):
     if not st.session_state.get("vault_v2_authed"):
         return
-    if st.button("Refresh linked Mid-Cap NAV", key="refresh_projection_nav"):
+    if st.button("Refresh linked market prices", key="refresh_projection_nav"):
         market.clear_quotes()
         st.rerun()
-    latest = market.projection_nav_sources(records, base, ids)
+    latest = market.projection_market_sources(records, base, nav_ids | equity_ids)
     if latest != current:
         st.rerun()
-    for ref in ids:
+    for ref in sorted(nav_ids):
         src = current.get(ref)
         if src and src["active"] and src["valid"] and not src["changed"]:
             st.caption(
                 f"Linked Mid-Cap projection opening · {rupees(src['value'])} · NAV {src['asof']} · {src['source']} · {src['status']} · units confirmed {src['units_asof']}"
             )
+    for ref in sorted(equity_ids):
+        src = current.get(ref)
+        if src and src["included"] and src["valid"] and not src["changed"]:
+            st.caption(
+                f"Linked equity projection opening · {src['label']} · {rupees(src['value'])} · "
+                f"Price date {src['asof']} · {src['source']} · {src['status']}"
+            )
+        else:
+            st.caption(
+                "A linked equity position needs reconciliation before inclusion in projections."
+            )
     st.caption(
-        "Published NAVs refresh hourly while open and on the next calendar day. Latest dated values are scenario opening inputs; monthly history is not reconstructed."
+        "Published NAVs, equity prices and FX refresh hourly while open and on the next calendar day. Latest dated values are scenario opening inputs."
     )
 
 
@@ -911,6 +922,31 @@ def playground(p, opening):
         number(p, "sip", "Separate SIP")
     else:
         grid(p, dict(mid="Reported Mid-Cap value", sip="Separate SIP"), 2)
+    equity_sources = opening.get("equity_sources", {})
+    equity_links = p.get("equity_ids", [])
+    equity_options = sorted(
+        set(equity_links)
+        | {
+            ref
+            for ref, item in equity_sources.items()
+            if item["included"] and item["valid"] and not item["changed"]
+        }
+    )
+    if equity_options:
+        p["equity_ids"] = st.multiselect(
+            "Equity positions linked to daily prices",
+            equity_options,
+            default=equity_links,
+            format_func=lambda ref: equity_sources.get(ref, {}).get("label", f"Holding {ref}"),
+            key=key("equity_links"),
+        )
+    if p.get("equity_ids"):
+        linked_value, _ = e.equity_opening(p, opening)
+        st.caption(
+            f"Linked equity and ETF opening value {rupees(linked_value)} · "
+            f"Annual return {p['mix']['Direct equity']['rate']:g}% from B · Direct equity. "
+            "Their market marks replace the corresponding stored asset values."
+        )
     st.caption(
         "Effective monthly returns. Tax on positive monthly gains is an estimate. Market declines can reduce principal."
     )
@@ -1372,6 +1408,9 @@ def summary(name, p, opening):
         "EPF rate (%)": p.get("epf", {}).get("rate"),
         "End EPF": rows[-1]["epf"],
         "Mid-Cap starting value": e.midcap_opening(p, opening),
+        "Equity starting value": e.equity_opening(p, opening)[0],
+        "Equity return (%)": p["mix"]["Direct equity"]["rate"],
+        "End existing equities": rows[-1]["existing_equity"],
         "Monthly investment target": p.get("investment_target"),
         "Fixed target through": p.get("investment_target_end") or None,
         "End cash": rows[-1]["cash"],
@@ -1525,6 +1564,7 @@ def annual(rows):
         "cash",
         "travel",
         "additional_mf",
+        "existing_equity",
         "additional_gold",
         "epf",
         "epf_accrued",
@@ -1574,7 +1614,12 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
         lines(
             show,
             dict(
-                home="Home", reserve="Emergency", diversified="Long term", mid="Mid-Cap", epf="EPF"
+                home="Home",
+                reserve="Emergency",
+                diversified="Long term",
+                mid="Mid-Cap",
+                existing_equity="Existing equities",
+                epf="EPF",
             ),
         )
         metrics(
@@ -1788,12 +1833,21 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                 fixed="Fixed",
                 epf="EPF",
                 additional_mf="Fund portfolio",
+                existing_equity="Existing equities",
                 additional_gold="Additional gold",
                 travel="Travel fund",
             ),
         )
         st.caption("Projected balances by instrument at the end of the selected horizon.")
-        frame([{"Instrument": k, "Closing": end[k]} for k in e.A + e.B])
+        instrument_rows = [{"Instrument": k, "Closing": end[k]} for k in e.A + e.B]
+        if p.get("equity_ids"):
+            instrument_rows.append(
+                {
+                    "Instrument": "Existing linked equities and ETFs",
+                    "Closing": end["existing_equity"],
+                }
+            )
+        frame(instrument_rows)
         if p.get("investment_target") is not None:
             metrics(
                 [
@@ -1946,12 +2000,16 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
         frame(rows)
     elif page == 10:
         st.caption(
-            "Illustrative real FIRE assets include diversified wealth, Mid-Cap and additional fund and gold investments. Home, reserves and locked wealth are excluded. No retirement withdrawals are executed."
+            "Illustrative real FIRE assets include diversified wealth, linked existing equity and ETFs, Mid-Cap and additional fund and gold investments. Home, reserves and locked wealth are excluded. No retirement withdrawals are executed."
         )
         target = p["fire_spend"] * 1200 / p["withdrawal"]
         for i, r in enumerate(rows):
             r["fire"] = (
-                r["diversified"] + r["mid"] + r["additional_mf"] + r["additional_gold"]
+                r["diversified"]
+                + r["existing_equity"]
+                + r["mid"]
+                + r["additional_mf"]
+                + r["additional_gold"]
             ) / (1 + p["inflation"] / 100) ** ((i + 1) / 12)
         metrics(
             [
@@ -2412,20 +2470,33 @@ def render():
     p = st.session_state["family_plan"]
     verified = rec.projection_inputs(records)
     nav_base = verified["mid_nav_sources"]
+    equity_base = verified["equity_sources"]
     nav_ids = set(p.get("mid_nav_ids", []))
+    equity_ids = set(p.get("equity_ids", []))
     if page == 11:
         for (kind, _), saved in rev.items():
             if kind == "scenario":
                 nav_ids.update(saved["plan"].get("mid_nav_ids", []))
+                equity_ids.update(saved["plan"].get("equity_ids", []))
     if page == 3:
         nav_ids.update(
             ref
             for ref, item in nav_base.items()
             if item["valid"] and item["active"] and not item["changed"]
         )
-    if nav_ids and page in (0, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12):
-        with st.spinner("Checking linked fund NAV…"):
-            verified["mid_nav_sources"] = market.projection_nav_sources(records, nav_base, nav_ids)
+        equity_ids.update(
+            ref
+            for ref, item in equity_base.items()
+            if item["valid"] and item["included"] and not item["changed"]
+        )
+    linked_ids = nav_ids | equity_ids
+    projection_pages = (0, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12)
+    if linked_ids and page in projection_pages:
+        market_base = {**nav_base, **equity_base}
+        with st.spinner("Checking linked market prices…"):
+            market_current = market.projection_market_sources(records, market_base, linked_ids)
+        verified["mid_nav_sources"] = {ref: market_current[ref] for ref in nav_base}
+        verified["equity_sources"] = {ref: market_current[ref] for ref in equity_base}
     total = rec.totals(records, False)
     pending = sum(r["life"] == "Active" and r["status"] != "Verified" for r in records)
     st.sidebar.caption("Shared Turso" if db.backend_name() == "turso" else "Local SQLite")
@@ -2433,9 +2504,9 @@ def render():
         "Changes to the plan remain in this session until saved in Scenario Comparison."
     )
     st.subheader(PAGES[page])
-    if nav_ids and page in (0, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12):
-        if p.get("mid_nav_ids") or page == 11:
-            linked_nav_watch(records, nav_base, verified["mid_nav_sources"], sorted(nav_ids))
+    if linked_ids and page in projection_pages:
+        if p.get("mid_nav_ids") or p.get("equity_ids") or page == 11:
+            linked_market_watch(records, market_base, market_current, nav_ids, equity_ids)
     if page == 0:
         design.dashboard(records, total, rupees)
         with st.container():
