@@ -1,11 +1,12 @@
 """Shared SQLite/libSQL read model. Append-only revisions, no ledger mutations."""
 
 from collections import Counter, defaultdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 import math
 import db
+import vault_engine as engine
 import xirr
 
 STATUS = ("Pending Verification", "User Reported", "Estimated", "Verified", "Projected")
@@ -249,6 +250,40 @@ def totals(records, verified=True):
     return dict(buckets)
 
 
+def nsc_mark(item, asof=None):
+    """Daily estimate only for dated, reconciled NSC terms. No redemptions are inferred."""
+    meta = item.get("meta", {})
+    rate = meta.get("accrual_rate_pct")
+    if (
+        item.get("kind") != "holding"
+        or item.get("role") != "Fixed"
+        or item.get("life") != "Active"
+        or meta.get("product") != "NSC"
+        or rate is None
+        or "Source changed" in item.get("review", "")
+    ):
+        return None
+    raw = item["row"]
+    asof = asof or datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+    try:
+        issue = date.fromisoformat(raw["buy_date"])
+        maturity = date.fromisoformat(raw["maturity_date"])
+        principal = raw["buy_price"] * raw["quantity"]
+        value = engine.nsc_accrued(principal, issue, maturity, asof, rate)
+    except (ValueError, TypeError, KeyError):
+        return None
+    if asof >= maturity and meta.get("maturity_amount"):
+        value = float(meta["maturity_amount"])
+    return dict(
+        value=value,
+        asof=min(asof, maturity).isoformat(),
+        principal=principal,
+        issue=issue.isoformat(),
+        maturity=maturity.isoformat(),
+        rate=rate,
+    )
+
+
 def projection_inputs(records):
     """Resolve links against the live ledger without counting the rows as extra assets."""
     result = totals(records)
@@ -311,6 +346,10 @@ def projection_inputs(records):
         for r in records
         if r["kind"] == "holding"
     }
+    for r in records:
+        accrued = nsc_mark(r)
+        if accrued:
+            result["fixed_sources"][r["id"]].update(value=accrued["value"], accrual=accrued)
     return result
 
 

@@ -257,7 +257,7 @@ def market_panel(records, total, page):
         st.rerun()
     with st.spinner("Checking published prices…"):
         codes = market.symbols(records)
-        if not codes:
+        if not codes and not any(rec.nsc_mark(item, market.today()) for item in active):
             st.caption("No market prices linked. Stored balances are shown above.")
             return
         data, sources, checked = market.load_quotes(codes, market.today())
@@ -272,7 +272,7 @@ def market_panel(records, total, page):
         ]
     )
     st.caption(
-        f"Checked {checked} · Refreshes hourly while this view is open. Other balances use dated or stored values. Prices leave the ledger and projections unchanged."
+        f"Checked {checked or market.today().isoformat()} · Refreshes hourly while this view is open. Linked NAV and NSC accrual estimates also feed relevant household projections. Recorded ledger marks remain dated."
     )
     if any(
         m["Status"].startswith(
@@ -553,6 +553,14 @@ def review(records, tx, revisions, p):
             for k in ("certificate_holder", "pledged_to"):
                 if k in meta:
                     extra[k] = meta[k]
+            if (
+                "accrual_rate_pct" in meta
+                and not fields
+                and all(extra.get(k) == meta.get(k) for k in ("product", "rate", "frequency"))
+            ):
+                for k in ("accrual_rate_pct", "accrual_method", "accrual_rate_source"):
+                    if k in meta:
+                        extra[k] = meta[k]
             if meta.get("pledged_to"):
                 st.caption(
                     "A loan lien is linked. Changing a projected payoff date does not release it."
@@ -1196,12 +1204,16 @@ def certificate_view(p, records):
         if due and "estimat" in evidence.lower():
             due = due[:7] + " (estimate)"
         cost = raw["buy_price"] * raw["quantity"]
+        accrued = rec.nsc_mark(item, market.today())
         rows.append(
             {
                 "Maturity": due or "Pending",
                 "Holder": meta.get("certificate_holder", item["name"]),
                 "Original (₹)": cost,
                 "Stored (₹)": item["value"],
+                "Estimated today (₹)": accrued["value"] if accrued else item["value"],
+                "Valuation date": accrued["asof"] if accrued else item["asof"] or "Pending",
+                "Rate (%)": accrued["rate"] if accrued else meta.get("rate"),
                 "Expected (₹)": meta.get("maturity_amount"),
                 "Loan lien": meta.get("lien") or "None recorded",
                 "Date evidence": evidence,
@@ -1212,7 +1224,7 @@ def certificate_view(p, records):
     metrics(
         [
             ("Original cost", sum(r["Original (₹)"] for r in rows)),
-            ("Stored marks", sum(r["Stored (₹)"] for r in rows)),
+            ("Estimated current value", sum(r["Estimated today (₹)"] for r in rows)),
             (
                 "Expected gross",
                 sum(r["Expected (₹)"] for r in rows)
@@ -1235,7 +1247,7 @@ def certificate_view(p, records):
             "The table includes all linked holdings. Only verified balances enter this projection."
         )
     st.caption(
-        "Estimates use the month on file. Confirm dates and expected amounts in Current Assets. Balances stay flat before maturity. Unpledged proceeds stay restricted with no further growth unless you enter a renewal rate."
+        "Dated NSC estimates compound annually and prorate interest within the current anniversary year. Unknown rates carry the stored mark. These are accrued-value estimates and restricted until maturity or authorized release. Unpledged proceeds can be reinvested using the renewal assumptions."
     )
     return rows
 

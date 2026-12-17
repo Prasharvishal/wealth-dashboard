@@ -10,6 +10,7 @@ import requests
 import streamlit as st
 
 import prices
+import vault_records as records_model
 
 IST = timezone(timedelta(hours=5, minutes=30))
 FX = "USDINR=X"
@@ -209,7 +210,11 @@ def valuation(records, data, sources):
         symbol = "" if positions else symbol_for(raw)
         result, status, source = None, "Statement required", "Ledger"
         unit_price = None
-        if positions and ("Source changed" in item.get("review", "") or raw["quantity"] != 1):
+        accrued = records_model.nsc_mark(item, today())
+        if accrued:
+            result = accrued["asof"], accrued["value"]
+            source = "NSC estimated accrual"
+        elif positions and ("Source changed" in item.get("review", "") or raw["quantity"] != 1):
             status = "Check changed holding"
         elif positions:
             earliest = max(meta["units_asof"], item.get("asof", ""))

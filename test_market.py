@@ -69,6 +69,23 @@ class Market(TestCase):
         self.assertEqual([leg["Monthly SIP (₹)"] for leg in legs], [300.0, 0])
         self.assertEqual(m.symbols([self.fund]), ("101", "102"))
 
+    def test_dated_nsc_uses_accrual_without_public_quote(self):
+        import vault_records as rec
+
+        fund = asset("post_office")
+        fund.update(role="Fixed", status="Estimated", asof="2024-01-01", review="")
+        fund["row"].update(buy_date="2023-01-01", maturity_date="2028-01-01", buy_price=100.0)
+        fund["meta"].update(product="NSC", accrual_rate_pct=7.7, maturity_amount=144.9)
+        quote = rec.nsc_mark(fund, date(2024, 2, 3))
+        marks, _ = m.valuation([fund], {}, {})
+        self.assertEqual(marks[0]["Used (₹)"], quote["value"])
+        self.assertEqual(marks[0]["Price date"], "2024-02-03")
+        self.assertEqual(marks[0]["Source"], "NSC estimated accrual")
+        self.assertEqual(m.symbols([fund]), ())
+        self.assertEqual(fund["value"], 120)
+        fund["review"] = "Source changed"
+        self.assertEqual(m.valuation([fund], {}, {})[0][0]["Used (₹)"], 120)
+
     def test_linked_nav_projection_uses_complete_current_mark_and_safe_fallback(self):
         import vault_records as rec
         import vault_engine as e

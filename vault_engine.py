@@ -1,7 +1,7 @@
 """Pure monthly household model. Money is INR, rates are annual percentages."""
 
 from copy import deepcopy
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from math import isclose, isfinite
 
@@ -25,6 +25,35 @@ def monthly(rate):
     if not isfinite(rate) or rate <= -100:
         raise ValueError("Annual return must exceed −100%.")
     return (1 + rate / 100) ** (1 / 12) - 1
+
+
+def nsc_accrued(principal, issue, maturity, asof, rate_pct):
+    """Indicative value: annual compounding, simple accrued interest within the current year."""
+    if (
+        not isfinite(principal)
+        or principal <= 0
+        or not isfinite(rate_pct)
+        or rate_pct < 0
+        or maturity <= issue
+        or asof < issue
+    ):
+        raise ValueError("Check the dated NSC terms.")
+    asof = min(asof, maturity)
+
+    def anniversary(years):
+        try:
+            return issue.replace(year=issue.year + years)
+        except ValueError:
+            return issue.replace(year=issue.year + years, day=28)
+
+    years = asof.year - issue.year
+    if anniversary(years) > asof:
+        years -= 1
+    last, following = anniversary(years), anniversary(years + 1)
+    fraction = Decimal((asof - last).days) / Decimal((following - last).days)
+    rate = Decimal(str(rate_pct)) / 100
+    value = Decimal(str(principal)) * (1 + rate) ** years * (1 + rate * fraction)
+    return float(value.quantize(Decimal(".01"), rounding=ROUND_HALF_UP))
 
 
 def instalments(amount, count):
@@ -497,8 +526,8 @@ def fixed_schedule(p, opening):
         due = month((item["date"] or "")[:7])
         if due < month(p["start"]) or not amount or not isfinite(amount) or amount <= 0:
             raise ValueError("Check each linked maturity date and amount in Current Assets.")
-        # The saved mark already includes any accrual. Without confirmed rates
-        # carry it unchanged until that certificate's own maturity.
+        # A dated NSC accrual starts from the current estimate. Other
+        # certificates retain the saved mark until their own maturity.
         schedule.append(
             dict(
                 value=item["value"],
@@ -507,6 +536,7 @@ def fixed_schedule(p, opening):
                 due=due,
                 amount=amount,
                 pledged=item["pledged"],
+                accrual=item.get("accrual"),
             )
         )
     return schedule
@@ -520,7 +550,19 @@ def advance_fixed(schedule, p, m):
             continue
         before = asset["value"]
         value = before * (1 + monthly(asset["rate"]))
+        accrual = asset.get("accrual")
+        if accrual:
+            close = date.fromisoformat(label(m + 1) + "-01") - timedelta(days=1)
+            if close >= date.fromisoformat(accrual["asof"]):
+                value = nsc_accrued(
+                    accrual["principal"],
+                    date.fromisoformat(accrual["issue"]),
+                    date.fromisoformat(accrual["maturity"]),
+                    close,
+                    accrual["rate"],
+                )
         if m == asset["due"]:
+            asset["accrual"] = None
             value = asset["amount"] or value
             asset["amount"] = 0.0
             drag = max(0.0, value - asset["basis"]) * p["fixed_tax"] / 100
