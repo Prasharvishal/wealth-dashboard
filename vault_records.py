@@ -263,6 +263,32 @@ def projection_inputs(records):
         for r in records
         if r["kind"] == "holding" and r.get("category") == "epf"
     }
+    result["mid_nav_sources"] = {}
+    for r in records:
+        if r["kind"] != "holding" or r["role"] != "Mid-Cap":
+            continue
+        meta = r["meta"]
+        positions = meta.get("positions", [])
+        valid = bool(
+            positions and meta.get("units_asof") and r.get("asof") and r["row"].get("quantity") == 1
+        )
+        if valid:
+            valid = len({pos["code"] for pos in positions}) == len(positions) and all(
+                isinstance(pos["units"], (float, int))
+                and math.isfinite(pos["units"])
+                and pos["units"] > 0
+                for pos in positions
+            )
+        result["mid_nav_sources"][r["id"]] = dict(
+            value=r["value"],
+            asof=r["asof"],
+            units_asof=meta.get("units_asof", ""),
+            active=r["life"] == "Active",
+            valid=valid,
+            changed="Source changed" in r["review"],
+            source="Saved NAV valuation",
+            status="Saved valuation",
+        )
     result["fund_sources"] = {
         r["id"]: dict(
             value=r["value"],

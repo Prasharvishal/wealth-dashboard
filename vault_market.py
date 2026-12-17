@@ -317,3 +317,32 @@ def valuation(records, data, sources):
             }
         )
     return rows, legs
+
+
+def projection_nav_sources(records, base, ids):
+    """Refresh projection marks using the same complete-plan NAV overlay as Portfolio."""
+    result = {ref: dict(source) for ref, source in base.items()}
+    linked = [
+        r
+        for r in active(records)
+        if r["id"] in ids
+        and r["id"] in result
+        and result[r["id"]]["valid"]
+        and not result[r["id"]]["changed"]
+    ]
+    if not linked:
+        return result
+    data, sources, _ = load_quotes(symbols(linked), today())
+    marks, _ = valuation(linked, data, sources)
+    for item, mark in zip(linked, marks):
+        target = result[item["id"]]
+        if mark["Price date"] and mark["Price date"] >= target["asof"]:
+            target.update(
+                value=mark["Used (₹)"],
+                asof=mark["Price date"],
+                source=mark["Source"],
+                status=mark["Status"],
+            )
+        else:
+            target["status"] = "Feed unavailable · stored valuation"
+    return result

@@ -254,6 +254,7 @@ def market_panel(records, total, page):
     st.markdown("#### Latest market values")
     if st.button("Refresh prices", key="refresh_market"):
         market.clear_quotes()
+        st.rerun()
     with st.spinner("Checking published prices…"):
         codes = market.symbols(records)
         if not codes:
@@ -795,7 +796,28 @@ def salary(p):
     p["overrides"] = new
 
 
-def playground(p):
+@fragment(run_every="1h")
+def linked_nav_watch(records, base, current, ids):
+    if not st.session_state.get("vault_v2_authed"):
+        return
+    if st.button("Refresh linked Mid-Cap NAV", key="refresh_projection_nav"):
+        market.clear_quotes()
+        st.rerun()
+    latest = market.projection_nav_sources(records, base, ids)
+    if latest != current:
+        st.rerun()
+    for ref in ids:
+        src = current.get(ref)
+        if src and src["active"] and src["valid"] and not src["changed"]:
+            st.caption(
+                f"Linked Mid-Cap projection opening · {rupees(src['value'])} · NAV {src['asof']} · {src['source']} · {src['status']} · units confirmed {src['units_asof']}"
+            )
+    st.caption(
+        "Published NAVs refresh hourly while open and on the next calendar day. Latest dated values are scenario opening inputs; monthly history is not reconstructed."
+    )
+
+
+def playground(p, opening):
     st.caption(
         "End-of-month contributions by default. Rates are uncertain annual assumptions. Use negative values to test losses."
     )
@@ -859,7 +881,27 @@ def playground(p):
         "reported",
         "Use reported Mid-Cap and fixed balances in place of verified balances for those roles",
     )
-    grid(p, dict(mid="Reported Mid-Cap value", sip="Separate SIP"), 2)
+    eligible = [
+        ref
+        for ref, item in opening.get("mid_nav_sources", {}).items()
+        if item["valid"] and item["active"] and not item["changed"]
+    ]
+    links = p.get("mid_nav_ids", [])
+    if links or eligible:
+        use_nav = st.checkbox(
+            "Link Mid-Cap starting value to daily NAV", value=bool(links), key=key("mid_nav_link")
+        )
+        if use_nav:
+            p["mid_nav_ids"] = links or eligible
+        else:
+            p.pop("mid_nav_ids", None)
+    if p.get("mid_nav_ids"):
+        st.caption(
+            f"Mid-Cap projection starting value {rupees(e.midcap_opening(p, opening))}. Linked NAV applies when using reported balances."
+        )
+        number(p, "sip", "Separate SIP")
+    else:
+        grid(p, dict(mid="Reported Mid-Cap value", sip="Separate SIP"), 2)
     st.caption(
         "Effective monthly returns. Tax on positive monthly gains is an estimate. Market declines can reduce principal."
     )
@@ -1304,6 +1346,7 @@ def summary(name, p, opening):
         "End net*": rows[-1]["net"],
         "EPF rate (%)": p.get("epf", {}).get("rate"),
         "End EPF": rows[-1]["epf"],
+        "Mid-Cap starting value": e.midcap_opening(p, opening),
         "Monthly investment target": p.get("investment_target"),
         "Fixed target through": p.get("investment_target_end") or None,
         "End cash": rows[-1]["cash"],
@@ -2327,6 +2370,21 @@ def render():
         st.success(st.session_state.pop("saved_message"))
     p = st.session_state["family_plan"]
     verified = rec.projection_inputs(records)
+    nav_base = verified["mid_nav_sources"]
+    nav_ids = set(p.get("mid_nav_ids", []))
+    if page == 11:
+        for (kind, _), saved in rev.items():
+            if kind == "scenario":
+                nav_ids.update(saved["plan"].get("mid_nav_ids", []))
+    if page == 3:
+        nav_ids.update(
+            ref
+            for ref, item in nav_base.items()
+            if item["valid"] and item["active"] and not item["changed"]
+        )
+    if nav_ids and page in (0, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12):
+        with st.spinner("Checking linked fund NAV…"):
+            verified["mid_nav_sources"] = market.projection_nav_sources(records, nav_base, nav_ids)
     total = rec.totals(records, False)
     pending = sum(r["life"] == "Active" and r["status"] != "Verified" for r in records)
     st.sidebar.caption("Shared Turso" if db.backend_name() == "turso" else "Local SQLite")
@@ -2334,6 +2392,9 @@ def render():
         "Changes to the plan remain in this session until saved in Scenario Comparison."
     )
     st.subheader(PAGES[page])
+    if nav_ids and page in (0, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12):
+        if p.get("mid_nav_ids") or page == 11:
+            linked_nav_watch(records, nav_base, verified["mid_nav_sources"], sorted(nav_ids))
     if page == 0:
         design.dashboard(records, total, rupees)
         with st.container():
@@ -2471,7 +2532,7 @@ def render():
         if page == 2:
             salary(p)
         elif page == 3:
-            playground(p)
+            playground(p, verified)
         elif page == 5:
             debt(p, records)
         elif page == 6:

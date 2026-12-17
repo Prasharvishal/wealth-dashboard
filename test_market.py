@@ -69,6 +69,35 @@ class Market(TestCase):
         self.assertEqual([leg["Monthly SIP (₹)"] for leg in legs], [300.0, 0])
         self.assertEqual(m.symbols([self.fund]), ("101", "102"))
 
+    def test_linked_nav_projection_uses_complete_current_mark_and_safe_fallback(self):
+        import vault_records as rec
+        import vault_engine as e
+
+        fund = dict(self.fund, role="Mid-Cap", asof="2024-01-31", status="Estimated", review="")
+        opening = rec.projection_inputs([fund])
+        base = deepcopy(opening["mid_nav_sources"])
+        plan = dict(e.defaults(), years=1, mid=100.0, mid_nav_ids=[1])
+        self.assertEqual(e.project(plan, opening)[0]["mid"], 120.0)
+        with patch.object(m, "load_quotes", return_value=(self.data, self.src, "now")) as fetch:
+            result = m.projection_nav_sources([fund], base, [1])
+            fetch.assert_called_once_with(("101", "102"), m.today())
+        self.assertEqual(result[1]["value"], 63.13)
+        self.assertEqual(result[1]["asof"], "2024-02-01")
+        ready = {**opening, "mid_nav_sources": result}
+        self.assertEqual(e.project(plan, ready)[0]["mid"], 63.13)
+        self.assertEqual(e.project(plan, ready)[0]["opening"], 63.13)
+        self.assertEqual(e.project(dict(plan, reported=False), ready)[0]["mid"], 0.0)
+        self.assertEqual(opening["mid_nav_sources"], base)
+        with patch.object(m, "load_quotes", return_value=({}, {}, "now")):
+            fallback = m.projection_nav_sources([fund], base, [1])
+        self.assertEqual(fallback[1]["value"], 120.0)
+        self.assertEqual(fallback[1]["status"], "Feed unavailable · stored valuation")
+        base[1]["changed"] = True
+        with self.assertRaises(ValueError):
+            e.project(plan, {**opening, "mid_nav_sources": base})
+        with self.assertRaises(ValueError):
+            e.project(dict(plan, mid_nav_ids=[1, 1]), ready)
+
     def test_missing_plan_and_offline(self):
         self.data["102"] = {}
         rows, legs = m.valuation([self.fund], self.data, self.src)

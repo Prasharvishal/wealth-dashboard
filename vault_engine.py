@@ -269,6 +269,13 @@ def validate(p):
     for k in FLOWS:
         if p["ends"].get(k) and month(p["ends"][k]) < month(p["starts"][k]):
             raise ValueError("A monthly commitment ends before it starts.")
+    links = p.get("mid_nav_ids", [])
+    if (
+        not isinstance(links, list)
+        or any(type(i) is not int or i < 1 for i in links)
+        or len(set(links)) != len(links)
+    ):
+        raise ValueError("Check the confirmed Mid-Cap NAV links.")
     investment_target = p.get("investment_target")
     if investment_target is not None and (not isfinite(investment_target) or investment_target < 0):
         raise ValueError("Use a non-negative monthly investment target, or leave it blank.")
@@ -617,6 +624,29 @@ def epf_path(plan, opening, months):
     return path
 
 
+def midcap_opening(plan, opening):
+    """Use the one dated NAV mark per linked holding in reported mode."""
+    if not plan["reported"]:
+        return opening.get("Mid-Cap", 0.0)
+    ids = plan.get("mid_nav_ids", [])
+    if not ids:
+        return plan["mid"]
+    sources = opening.get("mid_nav_sources", {})
+    total = 0.0
+    for ref in ids:
+        item = sources.get(ref)
+        if item is None:
+            raise ValueError("Review a missing linked Mid-Cap holding in Current Assets.")
+        if not item["active"]:
+            continue
+        if not item["valid"] or item["changed"] or not isfinite(item["value"]) or item["value"] < 0:
+            raise ValueError(
+                "Review the linked Mid-Cap units and dated valuation in Current Assets."
+            )
+        total += item["value"]
+    return total
+
+
 def project(p, opening=None):
     """Opening values are mutually exclusive buckets of reconciled holdings only."""
     validate(p)
@@ -637,7 +667,7 @@ def project(p, opening=None):
         pf_balance = pf_rows[0]["epf"] - pf_rows[0]["epf_contribution"] - pf_rows[0]["epf_interest"]
     deposits = fixed_schedule(p, o)
     fixed = sum(asset["value"] for asset in deposits)
-    mid = p["mid"] if p["reported"] else o.get("Mid-Cap", 0.0)
+    mid = midcap_opening(p, o)
     reserve, cash, other = (o.get(k, 0.0) for k in ("Emergency", "Cash", "Other"))
     linked_funds = o.get("fund_sources", {})
     mf_balance = sum(
