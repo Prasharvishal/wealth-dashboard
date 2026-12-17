@@ -50,3 +50,17 @@ class AccountAllocation(TestCase):
         self.assertEqual(second["new_investments"], 105.0)
         self.assertEqual(second["earmarked_contribution"], 15.0)
         self.assertEqual(second["cash_retained"], 0.0)
+
+    def test_fixed_emergency_target_uses_joint_surplus(self):
+        p = plan()
+        p["overrides"]["2027-01"] = {"salary_b": 15.0}
+        p["overrides"]["2027-02"] = {"salary_a": 25.0, "salary_b": 10.0}
+        first, second = engine.project(p)[:2]
+        self.assertEqual(first["partner_b_before_earmarked"], -5.0)
+        self.assertEqual(first["earmarked_contribution"], 15.0)
+        self.assertEqual(first["new_investments"], 70.0)
+        self.assertEqual(first["earmarked_shortfall"], 0.0)
+        self.assertEqual(second["earmarked_contribution"], 5.0)
+        self.assertEqual(second["new_investments"], 0.0)
+        self.assertEqual(second["earmarked_shortfall"], 10.0)
+        self.assertEqual(vault_ui.annual(engine.project(p))[0]["earmarked_shortfall"], 10.0)

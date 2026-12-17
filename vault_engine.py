@@ -925,9 +925,8 @@ def project(p, opening=None):
         cover = min(arrears, invest)
         arrears -= cover
         invest -= cover
-        # The second account funds its earmarked liquid savings first, subject to
-        # both that account's surplus and the remaining pooled household cash.
-        earmarked = min(invest, f["earmarked"], max(0.0, partner_b_cash))
+        # Prioritize the fixed joint emergency and travel contribution from household surplus.
+        earmarked = min(invest, f["earmarked"])
         invest -= earmarked
         direct_reserve = min(earmarked, max(0.0, p["reserve"] - reserve))
         travel_contribution = earmarked - direct_reserve
@@ -1021,6 +1020,7 @@ def project(p, opening=None):
                 partner_a_before_investment=partner_a_cash,
                 partner_b_before_earmarked=partner_b_cash,
                 earmarked_contribution=earmarked,
+                earmarked_shortfall=max(0.0, f["earmarked"] - earmarked),
                 travel_contribution=travel_contribution,
                 direct_reserve_contribution=direct_reserve,
                 travel=travel_balance,

@@ -684,7 +684,7 @@ def salary(p):
             transfer=f"{second} → {first} monthly transfer",
             second_chit="Second chit contribution",
             gold_sip="Separate monthly gold investment",
-            earmarked="Emergency / travel monthly target",
+            earmarked="Joint emergency / travel monthly target",
         )
         split = member.get("mf_sip_breakdown", [])
         if not split:
@@ -1408,6 +1408,7 @@ def summary(name, p, opening):
         "After EMI": t["disposable"] if t else None,
         "Worst month": min(r["free"] for r in rows),
         "Peak unfunded": max(r["unfunded"] for r in rows),
+        "Emergency / travel contribution shortfall": sum(r["earmarked_shortfall"] for r in rows),
         "End net*": rows[-1]["net"],
         "EPF rate (%)": p.get("epf", {}).get("rate"),
         "End EPF": rows[-1]["epf"],
@@ -1536,6 +1537,7 @@ def annual(rows):
         "input_first_chit",
         "input_second_chit",
         "earmarked_contribution",
+        "earmarked_shortfall",
         "travel_contribution",
         "direct_reserve_contribution",
         "contribution_a",
@@ -1780,9 +1782,17 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                 [
                     ("First chit", r["input_first_chit"]),
                     ("Second chit", r["input_second_chit"]),
-                    ("Emergency / travel", r["earmarked_contribution"]),
+                    ("Joint emergency / travel", r["earmarked_contribution"]),
                 ]
             )
+            st.caption(
+                f"Joint emergency and travel target for the selected month {rupees(r['input_earmarked'])}. "
+                "Funded from pooled surplus before other new investments."
+            )
+            if r["earmarked_shortfall"] > 0.005:
+                st.warning(
+                    f"Emergency and travel contribution shortfall {rupees(r['earmarked_shortfall'])}."
+                )
         frame(
             [
                 {
@@ -1802,7 +1812,9 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                         "input_second_chit",
                         "input_mf_sip",
                         "input_gold_sip",
+                        "input_earmarked",
                         "earmarked_contribution",
+                        "earmarked_shortfall",
                         "epf_contribution",
                         "eps",
                         "contribution_a",
@@ -1943,7 +1955,24 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
         )
         st.caption("First projected full funding · " + first)
         if p.get("member_budget"):
-            metrics([("Emergency reserve", end["reserve"]), ("Travel balance", end["travel"])])
+            member = p["member_budget"]
+            metrics(
+                [
+                    ("Joint monthly contribution target", member["earmarked"]),
+                    ("Emergency reserve", end["reserve"]),
+                    ("Travel balance", end["travel"]),
+                ]
+            )
+            st.caption(
+                "The fixed joint contribution is funded before other new investments from available household cash. "
+                "Edit the planned amount and dates in Monthly Salary Planner."
+            )
+            shortfall = sum(r["earmarked_shortfall"] for r in rows)
+            if shortfall > 0.005:
+                first_short = next(r["month"] for r in rows if r["earmarked_shortfall"] > 0.005)
+                st.warning(
+                    f"Projected contribution shortfall {money(shortfall)} across the horizon, first occurring {first_short}."
+                )
         travel_target = p.get("travel_target")
         if travel_target:
             first_travel = next(
