@@ -726,7 +726,7 @@ def salary(p):
         )
     target_col, end_col = st.columns(2)
     p["investment_target"] = target_col.number_input(
-        "Monthly new investment target (₹)",
+        "Monthly joint investment target (₹)",
         value=p.get("investment_target"),
         min_value=0.0,
         step=1000.0,
@@ -736,7 +736,7 @@ def salary(p):
     when(p, "investment_target_end", "Fixed target through (optional)", end_col, optional=True)
     if p.get("investment_target") is not None:
         st.caption(
-            "Allocate up to the combined target after debt and expenses. Remaining surplus stays in unallocated cash. Normal surplus allocation resumes after the target period."
+            "Invest through the joint account up to the combined target after commitments. Remaining surplus stays in unallocated cash. Full-surplus joint investing resumes after the target period."
         )
     for i, c in enumerate(st.columns(2)):
         p["salary_status"][i] = c.selectbox(
@@ -851,19 +851,23 @@ def playground(p, opening):
         key=key("timing"),
     )
     p["share"] = st.slider(
-        "A · Home and emergency (%)", 0.0, 100.0, float(p["share"]), key=key("share")
+        "Home and emergency allocation (%)", 0.0, 100.0, float(p["share"]), key=key("share")
     )
     st.caption(
-        f"B · Diversified wealth receives {100 - p['share']:.0f}% of salary available for new investments. The Mid-Cap SIP is paid first."
+        f"Diversified wealth receives {100 - p['share']:.0f}% of available joint investment contributions. The Mid-Cap SIP is paid first."
     )
     if p.get("investment_target") is not None:
         st.caption(
-            f"Monthly new investment target {rupees(p['investment_target'])}"
+            f"Monthly joint investment target {rupees(p['investment_target'])}"
             + (f" through {p['investment_target_end']}" if p.get("investment_target_end") else "")
             + ". Positive net side income increases the target. Actual allocations use available surplus. Edit this in Monthly Salary Planner."
         )
     for k, names in (("A", e.A), ("B", e.B)):
-        st.markdown(f"#### {k} · allocation and annual assumptions")
+        st.markdown(
+            "#### "
+            + ("Home and emergency" if k == "A" else "Diversified wealth")
+            + " · allocation and annual assumptions"
+        )
         data = [dict(asset=n, **p["mix"][n]) for n in names]
         if k == "B":
             data = [{f: r[f] for f in ("asset", "weight", "rate", "tax")} for r in data]
@@ -1537,10 +1541,6 @@ def annual(rows):
         "contribution_a",
         "contribution_b",
         "new_investments",
-        "partner_a_new_investments",
-        "partner_b_new_investments",
-        "partner_a_arrears_covered",
-        "partner_b_arrears_covered",
         "cash_retained",
         "contributions",
         "epf_contribution",
@@ -1751,60 +1751,31 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
         metrics(
             [
                 ("Salary surplus", r["salary_surplus"]),
-                ("A", r["contribution_a"]),
-                ("B", r["contribution_b"]),
+                ("Home and emergency", r["contribution_a"]),
+                ("Diversified wealth", r["contribution_b"]),
             ]
         )
         metrics(
             [
                 (
-                    "New investment target",
+                    "Joint investment target",
                     r["investment_target"]
                     if r["investment_target"] is not None
                     else "Full surplus",
                 ),
-                ("New investments", r["new_investments"]),
+                ("Joint account investment", r["new_investments"]),
                 ("Unallocated cash retained", r["cash_retained"]),
             ]
         )
         if r["investment_target"] is not None:
             st.caption(
-                "The target includes positive net side income. SIP and chit are separate. New investments use available surplus up to the target, after covering any unfunded balance."
+                "The joint target includes positive net side income. Existing SIPs and chit commitments are covered separately. The remaining pooled surplus funds the joint investment up to the target."
             )
         else:
             st.caption(
-                "New investments use the available household surplus after planned commitments and arrears."
+                "All available household surplus after planned commitments and arrears funds the joint investment account."
             )
         if p.get("member_budget"):
-            first, second = p.get("members", ["Partner A", "Partner B"])
-            st.markdown("#### Account-by-account cash flow")
-            st.caption(
-                "New investments use the first account's available balance, then the second account's remaining surplus after emergency and travel contributions."
-            )
-            frame(
-                [
-                    {
-                        "Account": first,
-                        "Salary": r["input_salary_a"],
-                        "Transfer in/out": r["transfer"],
-                        "After scheduled bills": round(r["partner_a_before_investment"], 2),
-                        "Arrears covered": round(r["partner_a_arrears_covered"], 2),
-                        "Emergency / travel": 0.0,
-                        "New investments": round(r["partner_a_new_investments"], 2),
-                        "After allocation": round(r["partner_a_after_investment"], 2),
-                    },
-                    {
-                        "Account": second,
-                        "Salary": r["input_salary_b"],
-                        "Transfer in/out": -r["transfer"],
-                        "After scheduled bills": round(r["partner_b_before_earmarked"], 2),
-                        "Arrears covered": round(r["partner_b_arrears_covered"], 2),
-                        "Emergency / travel": round(r["earmarked_contribution"], 2),
-                        "New investments": round(r["partner_b_new_investments"], 2),
-                        "After allocation": round(r["partner_b_after_investment"], 2),
-                    },
-                ]
-            )
             metrics(
                 [
                     ("First chit", r["input_first_chit"]),
@@ -1825,8 +1796,6 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                         "salary_surplus",
                         "investment_target",
                         "new_investments",
-                        "partner_a_new_investments",
-                        "partner_b_new_investments",
                         "cash_retained",
                         "input_sip",
                         "input_first_chit",
@@ -1873,7 +1842,7 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
         if p.get("investment_target") is not None:
             metrics(
                 [
-                    ("New investments", sum(r["new_investments"] for r in rows)),
+                    ("Joint account investments", sum(r["new_investments"] for r in rows)),
                     ("Closing unallocated cash", end["cash"]),
                 ]
             )
@@ -2098,7 +2067,7 @@ def broker_view(records):
         return
     st.markdown("#### Broker statements")
     st.caption(
-        "Dated holdings with a saved broker statement. These amounts are already included in the ledger. The price feed is shown separately."
+        "Dated statement balances for the corresponding holdings in the household ledger. The statement subtotal covers these holdings."
     )
     tiles = []
     for group in ("Funds", "Stocks & ETFs", "Combined"):
@@ -2109,7 +2078,7 @@ def broker_view(records):
         mark = sum(r["Value"] for r in group_rows)
         tiles.append(
             (
-                group,
+                "Statement subtotal" if group == "Combined" else group,
                 rupees(mark),
                 f"{rupees(invested)} invested · {rupees(mark - invested)} change",
                 None,
@@ -2543,6 +2512,9 @@ def render():
                     use_container_width=True,
                 )
     if page == 4:
+        st.caption(
+            "One household portfolio includes all active reconciled holdings, including family-owned investments. Recorded ownership follows the original statements."
+        )
         broker_view(records)
         member = p.get("member_budget") or {}
         split = member.get("mf_sip_breakdown", [])

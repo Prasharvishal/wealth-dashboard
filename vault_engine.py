@@ -931,7 +931,7 @@ def project(p, opening=None):
         invest -= earmarked
         direct_reserve = min(earmarked, max(0.0, p["reserve"] - reserve))
         travel_contribution = earmarked - direct_reserve
-        # Allocate new contributions after expenses, SIP, debt and any arrears.
+        # Fund joint investments from the pooled surplus after all commitments.
         # The remaining surplus is liquid unallocated cash.
         # Positive net side income increases the fixed salary investment target.
         # After its selected end month, the standard surplus allocation resumes.
@@ -941,24 +941,11 @@ def project(p, opening=None):
             if not investing:
                 effective_target = 0.0
         allowed = invest if effective_target is None else min(invest, effective_target)
-        if member and effective_target is not None:
-            allowed = min(allowed, max(0.0, partner_a_cash))
         if not investing:
             allowed = 0.0
         cash_retained = invest - allowed
         cash += cash_retained
         invest = allowed
-        # Attribute the pooled repayments and investments to the actual account surpluses.
-        # The first account retains priority under the agreed monthly target.
-        if member:
-            cover_a = min(cover, max(0.0, partner_a_cash))
-            cover_b = cover - cover_a
-            invest_a = min(invest, max(0.0, partner_a_cash - cover_a))
-            invest_b = invest - invest_a
-            after_a = partner_a_cash - cover_a - invest_a
-            after_b = partner_b_cash - cover_b - earmarked - invest_b
-        else:
-            cover_a = cover_b = invest_a = invest_b = after_a = after_b = None
         side_alloc = min(invest, max(0.0, side))
         a = (invest - side_alloc) * p["share"] / 100 + side_alloc * p["side_share"] / 100
         b = invest - a
@@ -1033,13 +1020,6 @@ def project(p, opening=None):
                 transfer=transfer,
                 partner_a_before_investment=partner_a_cash,
                 partner_b_before_earmarked=partner_b_cash,
-                partner_a_new_investments=invest_a,
-                partner_b_new_investments=invest_b,
-                partner_a_arrears_covered=cover_a,
-                partner_b_arrears_covered=cover_b,
-                partner_a_after_investment=after_a,
-                partner_b_after_earmarked=partner_b_cash - earmarked if member else None,
-                partner_b_after_investment=after_b,
                 earmarked_contribution=earmarked,
                 travel_contribution=travel_contribution,
                 direct_reserve_contribution=direct_reserve,
