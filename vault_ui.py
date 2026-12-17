@@ -1537,6 +1537,10 @@ def annual(rows):
         "contribution_a",
         "contribution_b",
         "new_investments",
+        "partner_a_new_investments",
+        "partner_b_new_investments",
+        "partner_a_arrears_covered",
+        "partner_b_arrears_covered",
         "cash_retained",
         "contributions",
         "epf_contribution",
@@ -1751,37 +1755,53 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                 ("B", r["contribution_b"]),
             ]
         )
+        metrics(
+            [
+                (
+                    "New investment target",
+                    r["investment_target"]
+                    if r["investment_target"] is not None
+                    else "Full surplus",
+                ),
+                ("New investments", r["new_investments"]),
+                ("Unallocated cash retained", r["cash_retained"]),
+            ]
+        )
         if r["investment_target"] is not None:
-            metrics(
-                [
-                    ("New investment target", r["investment_target"]),
-                    ("New investments", r["new_investments"]),
-                    ("Unallocated cash retained", r["cash_retained"]),
-                ]
-            )
             st.caption(
                 "The target includes positive net side income. SIP and chit are separate. New investments use available surplus up to the target, after covering any unfunded balance."
             )
-        if p.get("member_budget") and r["investment_target"] is not None:
+        else:
+            st.caption(
+                "New investments use the available household surplus after planned commitments and arrears."
+            )
+        if p.get("member_budget"):
             first, second = p.get("members", ["Partner A", "Partner B"])
             st.markdown("#### Account-by-account cash flow")
+            st.caption(
+                "New investments use the first account's available balance, then the second account's remaining surplus after emergency and travel contributions."
+            )
             frame(
                 [
                     {
                         "Account": first,
                         "Salary": r["input_salary_a"],
                         "Transfer in/out": r["transfer"],
-                        "After scheduled bills": r["partner_a_before_investment"],
-                        "New allocation": r["new_investments"],
-                        "After allocation": r["partner_a_after_investment"],
+                        "After scheduled bills": round(r["partner_a_before_investment"], 2),
+                        "Arrears covered": round(r["partner_a_arrears_covered"], 2),
+                        "Emergency / travel": 0.0,
+                        "New investments": round(r["partner_a_new_investments"], 2),
+                        "After allocation": round(r["partner_a_after_investment"], 2),
                     },
                     {
                         "Account": second,
                         "Salary": r["input_salary_b"],
                         "Transfer in/out": -r["transfer"],
-                        "After scheduled bills": r["partner_b_before_earmarked"],
-                        "New allocation": r["earmarked_contribution"],
-                        "After allocation": r["partner_b_after_earmarked"],
+                        "After scheduled bills": round(r["partner_b_before_earmarked"], 2),
+                        "Arrears covered": round(r["partner_b_arrears_covered"], 2),
+                        "Emergency / travel": round(r["earmarked_contribution"], 2),
+                        "New investments": round(r["partner_b_new_investments"], 2),
+                        "After allocation": round(r["partner_b_after_investment"], 2),
                     },
                 ]
             )
@@ -1805,6 +1825,8 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
                         "salary_surplus",
                         "investment_target",
                         "new_investments",
+                        "partner_a_new_investments",
+                        "partner_b_new_investments",
                         "cash_retained",
                         "input_sip",
                         "input_first_chit",
