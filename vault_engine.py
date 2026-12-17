@@ -486,6 +486,17 @@ def budget(p, m):
     return result
 
 
+def combined_loan_gap(p, recorded_principal):
+    """Minimum unpaid principal by the assumed closure, before any interest."""
+    if p["detailed"] or not p["release"] or recorded_principal <= 0:
+        return None
+    payment_months = range(month(p["start"]), month(p["target_close"]) + 1)
+    payments = sum(
+        flows["emi"] + flows["extra"] for flows in (budget(p, m) for m in payment_months)
+    )
+    return dict(payments=payments, shortfall=max(0.0, recorded_principal - payments))
+
+
 def fixed_schedule(p, opening):
     """Make fresh per-deposit state. One legacy aggregate OR the linked holdings."""
     if "fixed_ids" not in p:

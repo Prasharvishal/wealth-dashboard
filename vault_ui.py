@@ -920,6 +920,18 @@ def playground(p, opening):
         number(p, "shock_cost", "One-time unexpected expense")
 
 
+def loan_closure_warning(p, records):
+    principal = rec.totals(records, False)["Loan"]
+    gap = e.combined_loan_gap(p, principal)
+    if gap and gap["shortfall"] > 0.005:
+        st.warning(
+            f"Assumed closure {p['target_close']} · Recorded bank balance {money(principal)} · "
+            f"Planned bank repayments {money(gap['payments'])}. "
+            f"Minimum repayment shortfall before interest {money(gap['shortfall'])}. "
+            "Bank balance and payoff terms are pending confirmation."
+        )
+
+
 def debt(p, records):
     recipient = p.get("recipient", "Personal loan")
     st.markdown("#### Household repayment plan")
@@ -1456,6 +1468,7 @@ def comparison(p, opening, revisions, records):
     st.caption(
         "∗ Net totals cover the selected loans only. Combined budgets exclude bank principal. With different end dates, compare the horizon before comparing closing balances."
     )
+    loan_closure_warning(p, records)
     compare(cases.items())
     st.markdown("#### Stress tests")
     st.caption(
@@ -1576,6 +1589,8 @@ def results(page, p, rows, records, history, tx, snapshots, verified):
         st.caption(
             "∗ Partial net worth · combined mode deducts EMIs as cash expenses. Bank principal is excluded until individual schedules are enabled."
         )
+        if page in (0, 5, 6, 9, 10):
+            loan_closure_warning(p, records)
     else:
         st.caption(
             "∗ Includes only selected loan schedules. Check coverage and the opening balance date."
