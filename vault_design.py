@@ -91,6 +91,16 @@ STYLES = """
 .mv-tile strong{display:block;letter-spacing:-.035em;font-size:1.43rem;color:#f2f7ff;margin-bottom:3px}
 .mv-track{height:5px;border-radius:9px;background:#253a51;margin-top:16px;overflow:hidden}
 .mv-track div{height:100%;border-radius:9px}
+ .mv-intel{position:relative;overflow:hidden;border:1px solid #385d69;border-radius:22px;padding:22px;background:radial-gradient(ellipse at 90% 0%,#335f6b88,transparent 65%),linear-gradient(125deg,#132d38,#13213a);box-shadow:0 13px 38px #050d1680}
+.mv-intel-top{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.mv-intel-title{font-size:1.52rem;letter-spacing:-.04em;font-weight:680;color:#f2faff}
+.mv-intel-live{color:#70ecd1;font-size:.77rem;letter-spacing:.04em}
+.mv-intel-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:18px 0}
+.mv-intel-stat{background:#09172288;border:1px solid #36505e;border-radius:14px;padding:13px}
+.mv-intel-stat strong{display:block;color:#eff8ff;font-size:1.4rem;letter-spacing:-.035em}
+.mv-intel-review{border-left:3px solid #f4c47c;padding-left:12px;color:#e8f2ff}
+.mv-intel-review strong{display:block;margin-bottom:4px}
+@media(max-width:760px){.mv-intel{padding:17px}.mv-intel-stat strong{font-size:1.2rem}.mv-intel-grid{gap:8px}.mv-intel-stat{padding:10px}.mv-intel-title{font-size:1.3rem}}
 @media(max-width:1000px){.mv-split{grid-template-columns:1fr 1fr}.mv-model{grid-template-columns:50% 50%}.mv-detail{gap:.9rem}.mv-leg{padding:3px 0}}
 @media(max-width:760px){
  .stMainBlockContainer.block-container,.block-container{padding:3.45rem 1rem 3rem}
@@ -204,7 +214,8 @@ def allocation(values, fmt):
         color = COLORS[i]
         tag = escape(name)
         sides = "".join(
-            f'<path d="{d}" transform="translate(0 {k})" fill="{color}"/>' for k in range(17, 0, -2)
+            f'<path d="{d}" transform="translate(0 {k})" fill="{color}"/>'
+            for k in range(17, 0, -2)
         )
         label = escape(f"{name} · {fmt(value)} · {share:.1%}")
         arcs.append(
@@ -236,7 +247,11 @@ def hero(label, amount, sub, details, values, fmt):
 def dashboard(records, total, fmt):
     groups = {}
     for r in records:
-        if r["kind"] != "holding" or r["life"] != "Active" or r["role"] == "Separate trading":
+        if (
+            r["kind"] != "holding"
+            or r["life"] != "Active"
+            or r["role"] == "Separate trading"
+        ):
             continue
         k = {
             "epf": "EPF",
@@ -278,3 +293,23 @@ def tiles(items, compact=False):
         html += f'<div class="mv-tile"><div class="mv-small">{escape(title)}</div><strong>{escape(amount)}</strong><div class="mv-small">{escape(detail)}</div>{bar}</div>'
     style = "mv-band mv-horizons" if compact else "mv-band"
     st.html(f'<div class="{style}">{html}</div>')
+
+
+def intelligence_panel(month, done, count, commitment, priority):
+    detail = (
+        (
+            f'<div class="mv-intel-review"><strong>{escape(priority["title"])}</strong>'
+            f'<div class="mv-small">{escape(priority["detail"])}</div></div>'
+        )
+        if priority
+        else ('<div class="mv-small">No material review items in the saved plan.</div>')
+    )
+    st.html(f"""
+    <section class="mv-intel">
+      <div class="mv-intel-top"><div class="mv-intel-title">Vault Intelligence</div>
+      <div class="mv-intel-live">HOUSEHOLD PLAN · {escape(month)}</div></div>
+      <div class="mv-intel-grid">
+        <div class="mv-intel-stat"><div class="mv-small">Joint investment scheduled</div><strong>{escape(commitment)}</strong><div class="mv-small">From saved monthly plan</div></div>
+        <div class="mv-intel-stat"><div class="mv-small">Monthly confirmations</div><strong>{done} / {count}</strong><div class="mv-track"><div style="width:{100 * done / max(count, 1):.2f}%;background:#52e3c2"></div></div></div>
+      </div>{detail}
+    </section>""")

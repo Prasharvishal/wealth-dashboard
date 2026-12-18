@@ -61,7 +61,7 @@ def latest(history):
     }
 
 
-def save(kind, ref, data, actor, revision=0, original=None, changes=None):
+def revision_statements(kind, ref, data, actor, revision=0, original=None, changes=None):
     if db.turso_error():
         raise ValueError("Shared storage is unavailable.")
     ref = str(ref).strip()
@@ -101,7 +101,7 @@ def save(kind, ref, data, actor, revision=0, original=None, changes=None):
         where = " AND ".join(f'"{k}" IS ?' for k in original)
         check = f"SELECT 1 FROM {TABLES[kind]} WHERE {where}"
         args = [v for k, v in original.items()]
-    elif kind in ("scenario", "history"):
+    elif kind in ("scenario", "history", "checkin"):
         check, args = "SELECT 1", []
     else:
         raise ValueError("Unknown revision type.")
@@ -125,7 +125,11 @@ def save(kind, ref, data, actor, revision=0, original=None, changes=None):
         statements.append(
             (f"UPDATE {TABLES[kind]} SET {clause} WHERE id=?", [*changes.values(), ref])
         )
-    db._atomic_batch(statements)
+    return statements
+
+
+def save(kind, ref, data, actor, revision=0, original=None, changes=None):
+    db._atomic_batch(revision_statements(kind, ref, data, actor, revision, original, changes))
 
 
 def fingerprint(row):

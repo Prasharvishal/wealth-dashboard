@@ -15,6 +15,8 @@ import vault_records
 import vault_market
 import vault_design
 import vault_tools
+import vault_agent
+import vault_telegram
 import vault_ui
 import vault_login
 import xirr as _xirr_mod
@@ -34,6 +36,8 @@ def _freshen_modules():
         vault_market,
         vault_design,
         vault_tools,
+        vault_agent,
+        vault_telegram,
         vault_ui,
         vault_login,
     ):

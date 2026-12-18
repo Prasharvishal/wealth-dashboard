@@ -13,6 +13,8 @@ import streamlit as st
 
 import db
 import vault_design as design
+import vault_agent as agent
+import vault_telegram as telegram
 import vault_engine as e
 import vault_records as rec
 import vault_market as market
@@ -34,6 +36,7 @@ PAGES = (
     "Scenario Comparison",
     "Financial Reports and Audit History",
     "EPF & Retirement",
+    "Vault Intelligence",
 )
 COLORS = design.COLORS
 PROFILE = Path(__file__).parent / ".streamlit" / "vault-plan.json"
@@ -2819,6 +2822,301 @@ def retirement(p, records, opening):
     download("epf-projection", ledger)
 
 
+def open_intelligence(view="Ask adviser"):
+    open_page(14)
+    st.session_state["agent_view"] = view
+
+
+def intelligence_overview(ctx, compact=False):
+    month = agent.current_month(ctx)
+    items = agent.checkins(ctx, month)
+    done = sum(item["actual"] is not None for item in items)
+    priorities = agent.insights(ctx)
+    row = agent.monthly_row(ctx, month)
+    design.intelligence_panel(
+        month,
+        done,
+        len(items),
+        money(row["new_investments"]),
+        priorities[0] if priorities else None,
+    )
+    if compact:
+        a, b = st.columns(2)
+        a.button(
+            "Open Vault Intelligence",
+            type="primary",
+            key="jump_adviser",
+            on_click=open_intelligence,
+            use_container_width=True,
+        )
+        b.button(
+            "Monthly check-ins",
+            key="jump_checkins",
+            on_click=open_intelligence,
+            args=("Monthly check-ins",),
+            use_container_width=True,
+        )
+        return
+    if priorities:
+        st.markdown("#### Financial priorities")
+        for item in priorities:
+            with st.container(border=True):
+                text, action = st.columns([3, 1])
+                text.markdown(f"**{item['title']}**")
+                text.caption(item["detail"])
+                action.button(
+                    "Review",
+                    key=f"agent_review_{item['key']}",
+                    on_click=open_page,
+                    args=(item["page"],),
+                    use_container_width=True,
+                )
+    else:
+        st.success("No material review items in the current saved plan.")
+
+
+def intelligence_chat(ctx):
+    st.caption(
+        "Ask about your saved household financial plan. Calculations use the Vault engine and linked prices."
+    )
+    history = st.session_state.setdefault("agent_chat", [])
+    for question, reply in history:
+        with st.chat_message("user"):
+            st.write(question)
+        with st.chat_message("assistant"):
+            st.markdown(reply)
+    prompts = (
+        "20-year projection",
+        "Loan payoff gap",
+        "What if salary drops by 10%?",
+        "Home funding",
+    )
+    selected = None
+    for col, prompt in zip(st.columns(2) + st.columns(2), prompts):
+        if col.button(prompt, key=f"agent_prompt_{prompt}", use_container_width=True):
+            selected = prompt
+    typed = st.chat_input("Ask about your finances", key="agent_question")
+    question = typed or selected
+    if question:
+        try:
+            answer = agent.answer(ctx, question)
+        except (ValueError, KeyError, ArithmeticError):
+            answer = "The current plan lacks some inputs for this calculation. Review its saved assumptions."
+        st.session_state["agent_chat"] = [*history, (question, answer)][-20:]
+        st.rerun()
+    if history and st.button("Clear conversation", key="agent_clear"):
+        st.session_state["agent_chat"] = []
+        st.rerun()
+
+
+def intelligence_checkins(ctx):
+    st.markdown("#### Confirm actual amounts together")
+    st.caption(
+        "Select all items you can verify and enter the actual amounts, including zero when a payment was missed. Confirmations are dated evidence for comparison with your plan."
+    )
+    current = agent.current_month(ctx)
+    options = [row["month"] for row in ctx["rows"] if row["month"] <= current]
+    month = st.selectbox(
+        "Review month", options, index=len(options) - 1, key="agent_month"
+    )
+    items = agent.checkins(ctx, month)
+    if not items:
+        st.info("No planned cash-flow items for this month.")
+        return
+    upcoming = month > agent.today().strftime("%Y-%m")
+    done = sum(x["actual"] is not None for x in items)
+    metrics(
+        [
+            ("Confirmed", f"{done}/{len(items)}"),
+            (
+                "Differences",
+                str(sum(x["status"] == "Review difference" for x in items)),
+            ),
+        ]
+    )
+    if upcoming:
+        st.info(
+            "This plan starts in a future month. You can review its expected amounts now and confirm actual credits once the month starts."
+        )
+    table = pd.DataFrame(
+        [
+            {
+                "Confirm": False,
+                "Item": x["label"],
+                "Expected (₹)": x["expected"],
+                "Actual (₹)": x["actual"],
+                "Status": x["status"],
+            }
+            for x in items
+        ]
+    )
+    table["Actual (₹)"] = pd.to_numeric(table["Actual (₹)"], errors="coerce")
+    with st.form(f"agent_confirm_{month}"):
+        edited = st.data_editor(
+            table,
+            hide_index=True,
+            use_container_width=True,
+            disabled=["Item", "Expected (₹)", "Status"] if not upcoming else True,
+            column_config={
+                "Confirm": st.column_config.CheckboxColumn("Confirm"),
+                "Actual (₹)": st.column_config.NumberColumn(
+                    "Actual (₹)", min_value=0.0, format="%.2f"
+                ),
+            },
+            key=f"agent_editor_{month}",
+        )
+        submit = st.form_submit_button(
+            "Save selected confirmations", disabled=upcoming, use_container_width=True
+        )
+    if submit:
+        chosen = {
+            item["key"]: float(edited.iloc[index]["Actual (₹)"])
+            for index, item in enumerate(items)
+            if edited.iloc[index]["Confirm"]
+        }
+        if not chosen:
+            st.info("Select at least one check-in.")
+        else:
+            try:
+                count = agent.confirm_checkins(
+                    ctx, month, chosen, st.session_state.get("user", "Household")
+                )
+                st.session_state["saved_message"] = (
+                    f"{count} confirmation(s) saved. Review any differences below."
+                )
+                st.rerun()
+            except ValueError as err:
+                st.warning(str(err))
+            except Exception:
+                st.error("The confirmations could not be saved. Reload and try again.")
+
+
+def intelligence_telegram(saved):
+    st.markdown("#### Telegram alerts and private check-ins")
+    st.caption(
+        "The notification worker checks for your confirmations and sends one monthly reminder. Forward bank credit or debit alerts to the bot for confirmation. Direct bank feeds require a separate authorized connection."
+    )
+    status = telegram.status()
+    if status["paired"]:
+        design.tiles(
+            [
+                (
+                    "Connected bot",
+                    "@" + status["username"],
+                    "Private paired chat",
+                    None,
+                ),
+                (
+                    "Monthly review",
+                    f"Day {status['review_day']}",
+                    "Reminder date",
+                    None,
+                ),
+                (
+                    "Background worker",
+                    "Checked" if status.get("last_run") else "Awaiting run",
+                    status.get("last_run") or "No check received yet",
+                    None,
+                ),
+            ]
+        )
+        if status.get("last_error"):
+            st.warning(status["last_error"])
+        st.caption(
+            "Financial amounts in Telegram are "
+            + ("enabled." if status["share_details"] else "disabled.")
+        )
+        a, b = st.columns(2)
+        if a.button(
+            "Send test message", use_container_width=True, key="agent_test_telegram"
+        ):
+            try:
+                telegram.send_test()
+                st.success("Test message sent to your paired chat.")
+            except ValueError as err:
+                st.warning(str(err))
+        if b.checkbox("Confirm disconnect", key="agent_disconnect_confirm"):
+            if st.button("Disconnect Telegram", key="agent_disconnect"):
+                telegram.disconnect()
+                st.rerun()
+        st.caption(
+            "The separate notification worker needs an online host for scheduled reminders."
+        )
+        return
+    if not saved:
+        st.info("Save the Household scenario before connecting a notification channel.")
+        return
+    pending = st.session_state.get("agent_pair")
+    if pending:
+        st.write(
+            "Open your bot in Telegram and tap Start using the one-time pairing link."
+        )
+        st.link_button(
+            "Open private Telegram pairing",
+            f"https://t.me/{pending['username']}?start={pending['nonce']}",
+        )
+        a, b = st.columns(2)
+        if a.button("Complete pairing", type="primary", key="agent_pair_done"):
+            try:
+                opts = st.session_state["agent_pair_options"]
+                if telegram.complete_pair(pending, *opts):
+                    st.session_state.pop("agent_pair", None)
+                    st.session_state.pop("agent_pair_options", None)
+                    st.session_state["saved_message"] = (
+                        "Telegram is paired. Send a test message to verify delivery."
+                    )
+                    st.rerun()
+                else:
+                    st.info(
+                        "Waiting for you to tap Start in the private Telegram chat."
+                    )
+            except ValueError as err:
+                st.warning(str(err))
+            except Exception:
+                st.error("Pairing could not be saved. Please retry.")
+        if b.button("Cancel pairing", key="agent_pair_cancel"):
+            st.session_state.pop("agent_pair", None)
+            st.session_state.pop("agent_pair_options", None)
+            st.rerun()
+        return
+    st.markdown(
+        "1. Open [@BotFather](https://t.me/BotFather) and create a dedicated bot with `/newbot`.\n2. Paste the token into the private field below.\n3. Open the one-time link to verify your chat."
+    )
+    with st.form("agent_pair_form", clear_on_submit=True):
+        token = st.text_input("BotFather token", type="password")
+        review_day = st.number_input(
+            "Monthly review day", min_value=1, max_value=28, value=28, step=1
+        )
+        share = st.checkbox(
+            "Include amounts and adviser answers in my Telegram chat", value=False
+        )
+        pair = st.form_submit_button("Start secure pairing", use_container_width=True)
+    if pair:
+        try:
+            st.session_state["agent_pair"] = telegram.begin_pair(token)
+            st.session_state["agent_pair_options"] = (review_day, share)
+            st.rerun()
+        except ValueError as err:
+            st.warning(str(err))
+
+
+def render_vault_intelligence(ctx):
+    intelligence_overview(ctx)
+    view = st.radio(
+        "Vault Intelligence workspace",
+        ("Ask adviser", "Monthly check-ins", "Telegram & alerts"),
+        key="agent_view",
+        horizontal=True,
+        label_visibility="collapsed",
+    )
+    if view == "Ask adviser":
+        intelligence_chat(ctx)
+    elif view == "Monthly check-ins":
+        intelligence_checkins(ctx)
+    else:
+        intelligence_telegram(ctx["revision"] is not None)
+
+
 def render():
     design.header()
     page = PAGES.index(
@@ -2851,7 +3149,7 @@ def render():
     equity_base = verified["equity_sources"]
     nav_ids = set(p.get("mid_nav_ids", []))
     equity_ids = set(p.get("equity_ids", []))
-    if page == 9:
+    if page in (0, 9, 14):
         nav_ids.update(summary_plan.get("mid_nav_ids", []))
         equity_ids.update(summary_plan.get("equity_ids", []))
     if page == 11:
@@ -2871,7 +3169,7 @@ def render():
             if item["valid"] and item["included"] and not item["changed"]
         )
     linked_ids = nav_ids | equity_ids
-    projection_pages = (0, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12)
+    projection_pages = (0, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14)
     if linked_ids and page in projection_pages:
         market_base = {**nav_base, **equity_base}
         with st.spinner("Checking linked market prices…"):
@@ -2885,16 +3183,24 @@ def render():
         "Changes to the plan remain in this session until saved in Scenario Comparison."
     )
     st.subheader(PAGES[page])
-    if page == 9:
+    if page in (9, 14):
         projection_data_watch(rec.fingerprint([holdings, loans, tx, history, snapshots]))
     if linked_ids and page in projection_pages:
-        if page == 9:
+        if page in (9, 14):
             with st.expander("Linked market valuation sources"):
                 linked_market_watch(records, market_base, market_current, nav_ids, equity_ids)
         elif p.get("mid_nav_ids") or p.get("equity_ids") or page == 11:
             linked_market_watch(records, market_base, market_current, nav_ids, equity_ids)
-    if page == 0:
+    if page in (0, 14):
+        ctx = agent.make_context(
+            summary_plan, records, verified, rev,
+            saved_household["revision"] if saved_household else None,
+        )
+        if page == 14:
+            render_vault_intelligence(ctx)
+            return
         design.dashboard(records, total, rupees)
+        intelligence_overview(ctx, compact=True)
         with st.container():
             for col, idx, title in zip(
                 st.columns(3), (13, 4, 3), ("EPF", "Portfolio", "Investments")
