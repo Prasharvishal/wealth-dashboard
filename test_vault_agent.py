@@ -167,6 +167,23 @@ class Intelligence(TestCase):
         ):
             self.assertEqual(telegram.cycle(), "checked")
             send.assert_not_called()
+        before = records.snapshot()[3]
+        diagnostic_messages = [
+            update(7, 42, "/testalert"),
+            update(8, 42, "/testconfirm"),
+            update(9, 42, "/ask monthly budget"),
+        ]
+        with (
+            patch.object(telegram.Bot, "updates", return_value=diagnostic_messages),
+            patch.object(telegram.Bot, "send") as sent,
+        ):
+            self.assertEqual(telegram.cycle(), "checked")
+            self.assertTrue(any("Test confirmation accepted" in call.args[1] for call in sent.call_args_list))
+            self.assertTrue(any("cloud alert test" in call.args[1] for call in sent.call_args_list))
+            self.assertTrue(telegram.status()["last_adviser_reply"])
+            self.assertTrue(telegram.status()["last_confirmation_test"])
+            self.assertTrue(telegram.status()["last_alert_test"])
+        self.assertEqual(before, records.snapshot()[3])
         telegram.disconnect()
         self.assertFalse(telegram.status()["paired"])
         self.assertEqual(telegram.cycle(), "idle")

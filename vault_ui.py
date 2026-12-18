@@ -3027,6 +3027,15 @@ def intelligence_telegram(saved):
         )
         if status.get("last_error"):
             st.warning(status["last_error"])
+        st.caption("Telegram verification commands: /testalert, /testconfirm and /ask 20-year projection.")
+        if any(status.get(key) for key in ("last_alert_test", "last_confirmation_test", "last_adviser_reply")):
+            st.caption("Latest worker responses · " + " · ".join(
+                f"{label}: {status[key]}" for label, key in (
+                    ("Alert test", "last_alert_test"),
+                    ("Confirmation test", "last_confirmation_test"),
+                    ("Adviser", "last_adviser_reply"),
+                ) if status.get(key)
+            ))
         st.caption(
             "Financial amounts in Telegram are "
             + ("enabled." if status["share_details"] else "disabled.")

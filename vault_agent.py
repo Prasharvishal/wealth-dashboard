@@ -111,7 +111,7 @@ def checkins(ctx, month):
     return result
 
 
-def confirm_checkins(ctx, month, entries, actor, source="Vault", source_id=None):
+def confirm_checkins(ctx, month, entries, actor, source="Vault", source_id=None, *, dry_run=False):
     """Save explicitly selected observations in one atomic revision batch."""
     if month > today().strftime("%Y-%m"):
         raise ValueError("Confirm transactions only after their month begins.")
@@ -156,7 +156,7 @@ def confirm_checkins(ctx, month, entries, actor, source="Vault", source_id=None)
         )
         statements.extend(revision[1:] if statements else revision)
         count += 1
-    if statements:
+    if statements and not dry_run:
         db._atomic_batch(statements)
     return count
 

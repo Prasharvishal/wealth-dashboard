@@ -110,6 +110,9 @@ def status():
         last_run=state.get("last_run"),
         last_reminder=state.get("last_reminder"),
         last_error=state.get("last_error"),
+        last_alert_test=state.get("last_alert_test"),
+        last_confirmation_test=state.get("last_confirmation_test"),
+        last_adviser_reply=state.get("last_adviser_reply"),
     )
 
 
@@ -314,6 +317,21 @@ def reply(ctx, text, share, update_id=None):
     # Telegram mentions and HTML are treated as plain untrusted text.
     text = text.strip()
     month = ctx["today"].strftime("%Y-%m")
+    if text == "/testalert":
+        return "MAVI Vault cloud alert test received. The notification worker is responding."
+    if text == "/testconfirm":
+        # Exercise the same validation and revision preparation using a synthetic
+        # current-month plan. The dry run never writes actual household evidence.
+        plan = agent.engine.defaults()
+        plan.update(start=month, salary_a=100.0, salary_b=0.0)
+        sample = agent.make_context(plan, [], {}, {}, asof=ctx["today"])
+        accepted = agent.confirm_checkins(
+            sample, month, {"salary-a": 90.0}, "Synthetic test",
+            "Telegram test", dry_run=True,
+        )
+        if accepted == 1:
+            return "Test confirmation accepted: sample salary ₹90 against ₹100 planned. No household records were updated."
+        return "Test confirmation failed. Review the connection."
     if text.startswith("/confirm"):
         match = re.fullmatch(
             r"/confirm(?:@\w+)?\s+(20\d{2}-(?:0[1-9]|1[0-2]))\s+([a-z0-9-]{1,64})\s+([\d,]+(?:\.\d+)?)",
@@ -344,7 +362,7 @@ def reply(ctx, text, share, update_id=None):
     if text.startswith(("/help", "/start")):
         return (
             "MAVI Vault: /checkins lists planned amounts; /confirm YYYY-MM item-key amount records your confirmation; "
-            "/ask your question uses the household adviser; /status shows current review items. "
+            "/ask your question uses the household adviser; /status shows current review items. /testalert and /testconfirm validate your connection. "
             "Forward a bank credit/debit alert to request verification. " + APP_URL
         )
     if text.startswith("/status"):
@@ -386,6 +404,13 @@ def cycle():
                         ctx, message["text"], cfg["share_details"], update_id
                     )
                     bot.send(cfg["chat_id"], answer)
+                    command = message["text"].strip()
+                    if command == "/testalert":
+                        state["last_alert_test"] = utc_stamp()
+                    if command == "/testconfirm" and answer.startswith("Test confirmation accepted"):
+                        state["last_confirmation_test"] = utc_stamp()
+                    if command.startswith("/ask ") and cfg["share_details"]:
+                        state["last_adviser_reply"] = utc_stamp()
                     if message["text"].startswith("/confirm"):
                         ctx = agent.load_context()
                 except Exception:
