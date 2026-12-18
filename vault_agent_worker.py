@@ -20,7 +20,11 @@ def main():
     if db.backend_name() != "turso" or db.turso_error():
         print("Vault reminder worker: shared storage unavailable.")
         return 1
-    result = vault_telegram.cycle()
+    try:
+        result = vault_telegram.cycle()
+    finally:
+        if db._TURSO_CLIENT is not None:
+            db._TURSO_CLIENT.close()
     if result == "error":
         print("Vault reminder worker: check failed. Review the private app.")
         return 1
