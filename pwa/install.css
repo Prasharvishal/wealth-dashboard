@@ -1,0 +1,8 @@
+.mavi-install{position:fixed;z-index:1000000;right:max(15px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));min-height:43px;padding:10px 17px;border:1px solid #4ed9c6;border-radius:100px;background:#102e37;color:#8ef6e3;box-shadow:0 9px 30px #0008;font:600 14px system-ui,sans-serif;cursor:pointer}
+.mavi-install:focus-visible,.mavi-install-dialog button:focus-visible{outline:2px solid #d8fff9;outline-offset:4px}
+.mavi-install-dialog{font:16px system-ui,sans-serif;max-width:min(350px,85vw);border:1px solid #375465;background:#142537;color:#f2f8ff;border-radius:20px;padding:25px;box-sizing:border-box}
+.mavi-install-dialog::backdrop{background:#020910bc}
+.mavi-install-dialog h2{margin:0 0 14px;font-size:1.35rem}
+.mavi-install-dialog p{color:#c2d2e7;line-height:1.55}
+.mavi-install-dialog button{width:100%;background:#62e4cd;color:#092b31;min-height:42px;border:0;border-radius:11px;font-weight:700;cursor:pointer}
+@media(display-mode:standalone){.mavi-install{display:none!important}}

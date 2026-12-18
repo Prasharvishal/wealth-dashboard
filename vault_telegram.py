@@ -22,8 +22,9 @@ import vault_agent as agent
 
 CONFIG = "vault_agent_telegram"
 STATE = "vault_agent_worker"
+CLOUD_STATE = "vault_agent_cloud_worker"
 LEASE = "vault_agent_worker_lease"
-APP_URL = "https://wealth-dashboard-vaygxsykpvsiub33tnsysq.streamlit.app/"
+APP_URL = (os.environ.get("MAVI_VAULT_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "https://wealth-dashboard-vaygxsykpvsiub33tnsysq.streamlit.app/").rstrip("/") + "/"
 TOKEN_PATTERN = re.compile(r"[0-9]{5,20}:[A-Za-z0-9_-]{20,100}\Z")
 
 
@@ -34,6 +35,9 @@ def utc_stamp():
 def cipher():
     from cryptography.fernet import Fernet
 
+    derived = os.environ.get("MAVI_VAULT_AGENT_DERIVED_KEY")
+    if derived:
+        return Fernet(derived.encode())
     material = os.environ.get("MAVI_VAULT_AGENT_KEY") or db._turso_creds()[1]
     if not material:
         raise ValueError(
@@ -107,6 +111,18 @@ def status():
         last_reminder=state.get("last_reminder"),
         last_error=state.get("last_error"),
     )
+
+
+def cloud_worker_status():
+    state = db.get_app_state(CLOUD_STATE)
+    if not state.get("last_run"):
+        return {"available": False, "last_run": None}
+    try:
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(state["last_run"])
+        available = timedelta(0) <= age < timedelta(minutes=20) and state.get("result") in ("idle", "busy", "checked")
+    except (TypeError, ValueError):
+        available = False
+    return {"available": available, "last_run": state["last_run"]}
 
 
 def begin_pair(token):

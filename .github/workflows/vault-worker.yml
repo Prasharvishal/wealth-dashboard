@@ -1,0 +1,41 @@
+name: Vault notification check
+
+on:
+  schedule:
+    - cron: '3-58/5 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/vault-worker.yml'
+      - 'vault_agent_worker.py'
+      - 'vault_agent.py'
+      - 'vault_telegram.py'
+      - 'pwa/run_cloud_check.py'
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: vault-notification-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository_id == '1264336473' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      MAVI_WORKER_RELAY: https://mavi-vault-jobs.mavic9269f.workers.dev
+      MAVI_VAULT_URL: https://mavi-vault-pwa.mavic9269f.workers.dev/
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare notification runtime
+        run: |
+          python3 -m venv .worker-venv
+          .worker-venv/bin/python -m pip install --quiet --disable-pip-version-check 'requests>=2.31' 'cryptography>=43.0' 'libsql-client>=0.3.1'
+      - name: Check the private Vault
+        run: .worker-venv/bin/python -B pwa/run_cloud_check.py

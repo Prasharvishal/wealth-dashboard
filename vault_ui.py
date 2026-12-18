@@ -2996,6 +2996,11 @@ def intelligence_telegram(saved):
     st.caption(
         "The notification worker checks for your confirmations and sends one monthly reminder. Forward bank credit or debit alerts to the bot for confirmation. Direct bank feeds require a separate authorized connection."
     )
+    worker_status = telegram.cloud_worker_status()
+    if worker_status["available"]:
+        st.success("The cloud notification worker is online independently of your device.")
+    elif worker_status["last_run"]:
+        st.warning("The cloud notification worker has missed its latest check. Review the hosting service.")
     status = telegram.status()
     if status["paired"]:
         design.tiles(

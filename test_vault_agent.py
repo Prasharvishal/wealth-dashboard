@@ -74,6 +74,34 @@ class Intelligence(TestCase):
         self.assertIn("Gross assets", agent.answer(ctx, "how much is my net worth?"))
         self.assertEqual(ctx["plan"], agent.load_context()["plan"])
 
+    def test_cloud_relay_uses_same_encryption_key(self):
+        import base64
+        import hashlib
+        import hmac
+
+        payload = telegram.cipher().encrypt(b"synthetic private token")
+        derived = base64.urlsafe_b64encode(
+            hmac.new(
+                b"synthetic-encryption-test",
+                b"MAVI Vault telegram encryption v1",
+                hashlib.sha256,
+            ).digest()
+        ).decode()
+        with patch.dict("os.environ", {"MAVI_VAULT_AGENT_DERIVED_KEY": derived}):
+            self.assertEqual(
+                telegram.cipher().decrypt(payload), b"synthetic private token"
+            )
+        self.assertFalse(telegram.cloud_worker_status()["available"])
+        db.set_app_state(
+            telegram.CLOUD_STATE, {"last_run": telegram.utc_stamp(), "result": "idle"}
+        )
+        self.assertTrue(telegram.cloud_worker_status()["available"])
+        db.set_app_state(
+            telegram.CLOUD_STATE,
+            {"last_run": "2020-01-01T00:00:00+00:00", "result": "idle"},
+        )
+        self.assertFalse(telegram.cloud_worker_status()["available"])
+
     def test_pairing_and_private_worker(self):
         token = "123456:" + "x" * 35
         with patch.object(

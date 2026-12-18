@@ -22,6 +22,8 @@ def main():
         return 1
     try:
         result = vault_telegram.cycle()
+        if os.environ.get("MAVI_VAULT_WORKER_MODE") == "cloud":
+            db.set_app_state(vault_telegram.CLOUD_STATE, {"last_run": vault_telegram.utc_stamp(), "result": result})
     finally:
         if db._TURSO_CLIENT is not None:
             db._TURSO_CLIENT.close()
