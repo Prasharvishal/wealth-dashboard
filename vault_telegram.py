@@ -321,12 +321,12 @@ def reply(ctx, text, share, update_id=None):
         return "MAVI Vault cloud alert test received. The notification worker is responding."
     if text == "/testconfirm":
         # Exercise the same validation and revision preparation using a synthetic
-        # current-month plan. The dry run never writes actual household evidence.
+        # plan with the engine’s actual start date. The dry run never writes actual household evidence.
         plan = agent.engine.defaults()
-        plan.update(start=month, salary_a=100.0, salary_b=0.0)
+        plan.update(salary_a=100.0, salary_b=0.0)
         sample = agent.make_context(plan, [], {}, {}, asof=ctx["today"])
         accepted = agent.confirm_checkins(
-            sample, month, {"salary-a": 90.0}, "Synthetic test",
+            sample, plan["start"], {"salary-a": 90.0}, "Synthetic test",
             "Telegram test", dry_run=True,
         )
         if accepted == 1:

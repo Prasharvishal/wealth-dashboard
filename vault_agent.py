@@ -113,7 +113,7 @@ def checkins(ctx, month):
 
 def confirm_checkins(ctx, month, entries, actor, source="Vault", source_id=None, *, dry_run=False):
     """Save explicitly selected observations in one atomic revision batch."""
-    if month > today().strftime("%Y-%m"):
+    if not dry_run and month > today().strftime("%Y-%m"):
         raise ValueError("Confirm transactions only after their month begins.")
     items = {item["key"]: item for item in checkins(ctx, month)}
     statements = []

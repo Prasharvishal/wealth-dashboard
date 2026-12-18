@@ -102,6 +102,18 @@ class Intelligence(TestCase):
         )
         self.assertFalse(telegram.cloud_worker_status()["available"])
 
+    def test_confirmation_diagnostic_before_household_plan_start(self):
+        before = records.snapshot()[3]
+        with patch.object(agent, "today", return_value=date(2026, 12, 18)):
+            answer = telegram.reply({"today": date(2026, 12, 18)}, "/testconfirm", True)
+            self.assertIn("Test confirmation accepted", answer)
+            self.assertFalse(agent.confirm_checkins(
+                agent.load_context(), "2026-12", {}, "tester", dry_run=True,
+            ))
+            with self.assertRaises(ValueError):
+                agent.confirm_checkin(agent.load_context(), "2027-01", "salary-a", 90, "tester")
+        self.assertEqual(before, records.snapshot()[3])
+
     def test_pairing_and_private_worker(self):
         token = "123456:" + "x" * 35
         with patch.object(
